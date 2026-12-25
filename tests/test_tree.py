@@ -58,7 +58,8 @@ class Api:
         )
 
     def delete(self, path: str) -> httpx.Response:
-        return httpx.delete(f"{self.url}/api/v1/tree", params={"path": path}, headers=self.auth)
+        url = f"{self.url}/api/v1/tree"
+        return httpx.delete(url, params={"path": path}, headers=self.auth, timeout=60)
 
     def get(self, endpoint: str, **params: str) -> httpx.Response:
         return httpx.get(f"{self.url}/api/v1/{endpoint}", params=params, headers=self.auth)

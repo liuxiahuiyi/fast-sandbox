@@ -8,7 +8,7 @@ from typing import BinaryIO
 
 from fast_sandbox.core.access import SHARED, SKILLS, PathRules, Source, Target
 from fast_sandbox.core.errors import NotFound
-from fast_sandbox.core.paths import RESERVED_NAMES, TEMP_PREFIX
+from fast_sandbox.core.paths import MAX_DEPTH, RESERVED_NAMES, TEMP_PREFIX
 from fast_sandbox.ports.files import Entry, FileTree, Parts
 from fast_sandbox.services.skills import Catalog
 
@@ -103,4 +103,5 @@ class TenantView:
             for entry in entries:
                 path = (*current, entry.name)
                 yield path, entry
-            stack.extend((*current, e.name) for e in reversed(entries) if e.kind == "dir")
+            if len(current) + 1 < MAX_DEPTH:
+                stack.extend((*current, e.name) for e in reversed(entries) if e.kind == "dir")

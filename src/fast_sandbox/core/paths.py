@@ -11,6 +11,8 @@ RESERVED_NAMES = frozenset({"usr", "bin", "sbin", "lib", "lib64", "etc", "dev", 
 # Internal temporary files, hidden from listings.
 TEMP_PREFIX = ".fs-tmp-"
 MAX_NAME_BYTES = 255
+# Bounds the work of every traversal. Deeper content made by a command can only be removed.
+MAX_DEPTH = 128
 
 
 def split(path: str) -> tuple[str, ...]:
@@ -30,6 +32,8 @@ def split(path: str) -> tuple[str, ...]:
         if len(encoded) > MAX_NAME_BYTES:
             raise InvalidName("file name is too long")
         parts.append(part)
+        if len(parts) > MAX_DEPTH:
+            raise InvalidName(f"path is deeper than {MAX_DEPTH} levels")
     return tuple(parts)
 
 

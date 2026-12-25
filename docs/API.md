@@ -31,7 +31,7 @@ With `auth.disabled = true` no session, `Origin` or CSRF token is needed (see
 ## Paths
 
 Paths are virtual and rooted at the tenant root, for example `/project/a.txt`. `..` is
-rejected. System directories (`/usr`, `/etc`, ...) do not exist in this API. `/shared`, shared
+rejected. A path has at most 128 levels. System directories (`/usr`, `/etc`, ...) do not exist in this API. `/shared`, shared
 skills and shared HOME entries are read-only. URL-encode query parameters.
 
 ## Errors

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
@@ -95,7 +96,7 @@ class FileService:
         return self._locks[tenant]
 
     def require_room(self, tenant: str, tree: FileTree, size: int) -> None:
-        if self._used(tenant, tree) + size > self._storage_max:
+        if size > 0 and self._used(tenant, tree) + size > self._storage_max:
             raise QuotaExceeded("tenant storage quota would be exceeded")
 
     def invalidate_usage(self, tenant: str) -> None:
@@ -330,8 +331,12 @@ class FileService:
             validate_skill_md(rule.skill_md_of, content)
             chunks = [content]
         location = view.location(target)
+        replaced = 0  # the file being overwritten stops counting
+        with contextlib.suppress(NotFound):
+            current = location.tree.stat(location.parts)
+            replaced = current.size if current.kind == "file" else 0
         used = self._used(tenant, view.own)
-        room = self._storage_max - used
+        room = self._storage_max - used + replaced
         if room <= 0:
             raise QuotaExceeded("tenant storage quota is used up")
         try:
@@ -347,7 +352,7 @@ class FileService:
                 raise QuotaExceeded("tenant storage quota would be exceeded") from None
             raise TooLarge(f"content is larger than {limit} bytes") from None
         stamp, value = self._usage[tenant]
-        self._usage[tenant] = (stamp, value + written.size)
+        self._usage[tenant] = (stamp, value + written.size - replaced)
         return written
 
     def _used(self, tenant: str, tree: FileTree) -> int:

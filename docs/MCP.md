@@ -69,6 +69,8 @@ install the server in an agent that should edit a local project.
 
 ## Paths
 
+Paths have at most 128 levels and names at most 255 bytes.
+
 All paths are rooted at your own tree; `execute` sees the same tree as `/`. `..` and symbolic
 links are rejected by the file tools. `/shared`, shared skills and shared HOME entries are
 read-only; administrators change them with the [HTTP folder API](API.md#folders), not with tools.

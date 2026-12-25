@@ -12,6 +12,7 @@ from typing import IO
 from fast_sandbox.core import skills as skill_rules
 from fast_sandbox.core.access import SKILLS, Source, Upload
 from fast_sandbox.core.errors import (
+    InvalidName,
     NotDirectory,
     NotFound,
     PathEscape,
@@ -21,7 +22,7 @@ from fast_sandbox.core.errors import (
     SkillLayout,
 )
 from fast_sandbox.core.identity import SCOPE_WRITE, Principal
-from fast_sandbox.core.paths import TEMP_PREFIX, join, split
+from fast_sandbox.core.paths import MAX_DEPTH, TEMP_PREFIX, join, split
 from fast_sandbox.ports.files import FileTree, Parts
 from fast_sandbox.services.archive import Archive, read_zip
 from fast_sandbox.services.files import FileService
@@ -54,9 +55,16 @@ class TreeService:
                 scope, parent, archive.name, is_file=archive.is_file, admin=who.admin
             )
             tree = view.location(rule.target).tree
+            relative = [*archive.files, *archive.folders]
+            if len(parent) + 1 + max(map(len, relative), default=0) > MAX_DEPTH:
+                raise InvalidName(f"path is deeper than {MAX_DEPTH} levels")
             self._check_skill(view, rule, archive)
             if scope == "personal":
-                self._files.require_room(who.tenant, view.own, archive.size)
+                replaced = 0
+                with contextlib.suppress(NotFound):
+                    if tree.stat(rule.target.parts).kind == "dir":
+                        replaced = tree.disk_usage(rule.target.parts)
+                self._files.require_room(who.tenant, view.own, archive.size - replaced)
             self._store(tree, rule, archive)
             self._files.invalidate_usage(who.tenant)
             final = join((*parent, archive.name))
