@@ -1,0 +1,28 @@
+"""The services the transport layers are given by the composition root."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from fast_sandbox.core.identity import Principal
+from fast_sandbox.ports.audit import AuditSink
+from fast_sandbox.ports.identity import IdentityProvider
+from fast_sandbox.services.authentication import BearerAuthenticator, SessionService, TokenService
+from fast_sandbox.services.execution import ExecutionService
+from fast_sandbox.services.files import FileService
+from fast_sandbox.services.tree import TreeService
+
+
+@dataclass
+class Services:
+    files: FileService
+    tree: TreeService
+    execution: ExecutionService
+    bearer: BearerAuthenticator
+    tokens: TokenService
+    sessions: SessionService
+    audit: AuditSink
+    provider: IdentityProvider | None
+    public_url: str
+    upload_max_bytes: int
+    anonymous: Principal | None = None  # set when authentication is disabled

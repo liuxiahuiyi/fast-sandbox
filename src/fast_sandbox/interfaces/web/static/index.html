@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>fast-sandbox</title>
+  <link rel="stylesheet" href="/home/app.css">
+</head>
+<body>
+  <header class="ov-header">
+    <span class="ov-header__title">fast-sandbox</span>
+    <nav class="ov-tabs">
+      <button class="ov-tabs__item ov-tabs__item--active" data-view="files">文件</button>
+      <button class="ov-tabs__item" data-view="tokens">访问令牌</button>
+    </nav>
+    <span class="ov-header__user" id="user"></span>
+    <button class="ov-button" id="logout" hidden>退出</button>
+  </header>
+
+  <main id="login" class="ov-empty" hidden>
+    <p id="login-message">请先登录。</p>
+    <a class="ov-button ov-button--primary" href="/home/login">登录</a>
+  </main>
+
+  <main id="files" class="ov-files" hidden>
+    <aside class="ov-file-tree" id="tree"></aside>
+    <section class="ov-browser">
+      <div class="ov-toolbar">
+        <nav class="ov-breadcrumb" id="breadcrumb"></nav>
+        <button class="ov-button" id="refresh">刷新</button>
+        <button class="ov-button" id="new-folder">新建文件夹</button>
+        <button class="ov-button" id="upload-folder">上传文件夹</button>
+        <button class="ov-button ov-button--primary" id="upload">上传</button>
+        <input type="file" id="upload-input" multiple hidden>
+        <input type="file" id="folder-input" webkitdirectory hidden>
+      </div>
+      <label class="ov-shared-option" id="shared-option" hidden>
+        <input type="checkbox" id="upload-shared"> 上传文件夹到共享目录（所有用户可见）
+      </label>
+      <table class="ov-table">
+        <thead><tr><th>名称</th><th>大小</th><th>修改时间</th><th></th></tr></thead>
+        <tbody id="entries"></tbody>
+      </table>
+    </section>
+    <section class="ov-preview" id="preview" hidden>
+      <div class="ov-toolbar">
+        <strong class="ov-preview__name" id="preview-name"></strong>
+        <button class="ov-button" id="preview-close">关闭</button>
+      </div>
+      <div class="ov-preview__body" id="preview-body"></div>
+    </section>
+  </main>
+
+  <main id="tokens" class="ov-tokens" hidden>
+    <form class="ov-card" id="token-form">
+      <h2>创建访问令牌</h2>
+      <label>名称 <input class="ov-input" name="name" required maxlength="128"></label>
+      <label>有效期（天） <input class="ov-input" name="days" type="number" min="1" max="365" value="90"></label>
+      <fieldset>
+        <legend>权限</legend>
+        <label><input type="checkbox" name="scope" value="sandbox:files.read" checked> 读文件</label>
+        <label><input type="checkbox" name="scope" value="sandbox:files.write" checked> 写文件</label>
+        <label><input type="checkbox" name="scope" value="sandbox:execute"> 执行命令</label>
+      </fieldset>
+      <button class="ov-button ov-button--primary">创建</button>
+    </form>
+    <div class="ov-card" id="token-secret" hidden>
+      <p>令牌只显示这一次，请立即保存。</p>
+      <code class="ov-code" id="token-value"></code>
+      <p>Claude Code：</p>
+      <code class="ov-code" id="token-command"></code>
+      <p>OpenCode：</p>
+      <code class="ov-code" id="token-command-opencode"></code>
+    </div>
+    <table class="ov-table">
+      <thead><tr><th>名称</th><th>权限</th><th>到期</th><th>最后使用</th><th></th></tr></thead>
+      <tbody id="token-list"></tbody>
+    </table>
+  </main>
+
+  <div class="ov-notice" id="notice" role="status" hidden></div>
+  <script src="/home/zip.js"></script>
+  <script src="/home/app.js"></script>
+</body>
+</html>

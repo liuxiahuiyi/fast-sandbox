@@ -1,0 +1,104 @@
+[project]
+name = "fast-sandbox"
+version = "0.1.0"
+description = "Lightweight process-isolated agent sandbox and remote file management MCP server, built on bubblewrap"
+readme = "README.md"
+license = "Apache-2.0"
+keywords = ["mcp", "sandbox", "bubblewrap", "agent", "filesystem"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+requires-python = ">=3.12"
+dependencies = [
+    "aiosqlite>=0.22.1",
+    "alembic>=1.20.1",
+    "httpx>=0.29.0",
+    "mcp>=2.4.1",
+    "pydantic>=2.14.4",
+    "pyjwt[crypto]>=2.15.1",
+    "python-multipart>=0.0.37",
+    "pyyaml>=6.0.5",
+    "sqlalchemy[asyncio]>=2.1.10",
+    "starlette>=1.11.2",
+    "uvicorn>=0.58.0",
+]
+
+[project.scripts]
+fast-sandbox = "fast_sandbox.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.16,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "cryptography>=51.0.1",
+    "httpx>=0.29.0",
+    "hypothesis>=6.179.0",
+    "import-linter>=2.18",
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.8",
+    "types-pyyaml>=6.0.12.20261223",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "S603"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "linux: requires Linux with bubblewrap and unprivileged user namespaces",
+]
+
+[tool.importlinter]
+root_packages = ["fast_sandbox"]
+
+# core 是纯领域规则，不依赖项目内任何其他层。
+[[tool.importlinter.contracts]]
+name = "core imports nothing from other project layers"
+type = "forbidden"
+source_modules = ["fast_sandbox.core"]
+forbidden_modules = [
+    "fast_sandbox.ports",
+    "fast_sandbox.services",
+    "fast_sandbox.adapters",
+    "fast_sandbox.config",
+    "fast_sandbox.app",
+    "fast_sandbox.interfaces",
+    "fast_sandbox.cli",
+]
+
+# services 只能依赖 core 与 ports，不能直接使用适配器。
+[[tool.importlinter.contracts]]
+name = "services never import adapters"
+type = "forbidden"
+source_modules = ["fast_sandbox.services"]
+forbidden_modules = ["fast_sandbox.adapters"]
+
+# 只有组合根 app 负责把适配器接到端口上。
+[[tool.importlinter.contracts]]
+name = "only the composition root imports adapters"
+type = "forbidden"
+source_modules = ["fast_sandbox.interfaces", "fast_sandbox.cli", "fast_sandbox.services", "fast_sandbox.ports"]
+forbidden_modules = ["fast_sandbox.adapters"]
+# cli reaches adapters through the composition root, which is allowed.
+allow_indirect_imports = true

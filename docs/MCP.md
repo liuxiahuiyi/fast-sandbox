@@ -1,0 +1,111 @@
+# MCP interface
+
+## Connecting
+
+- Endpoint: `<public_url>/mcp`, Streamable HTTP, stateless.
+- Every request needs `Authorization: Bearer <token>`: an access token (`fsb_...`) or a JWT
+  signed by the configured agent platform. A missing or invalid credential returns HTTP 401.
+- The user comes from the credential. No tool takes a user or tenant argument.
+- A development server with `auth.disabled = true` needs no header.
+
+Claude Code:
+
+```sh
+claude mcp add --transport http sandbox https://sandbox.example.com/mcp \
+    --header "Authorization: Bearer fsb_..."
+```
+
+OpenCode (the header is written `KEY=VALUE`, with `=`):
+
+```sh
+opencode mcp add sandbox --url https://sandbox.example.com/mcp \
+    --header "Authorization=Bearer fsb_..."
+opencode mcp list
+```
+
+Or in `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "mcp": {
+    "sandbox": {
+      "type": "remote",
+      "url": "https://sandbox.example.com/mcp",
+      "oauth": false,
+      "headers": {"Authorization": "Bearer fsb_..."}
+    }
+  }
+}
+```
+
+The OpenCode form is for version 1.x; later versions may use a different configuration layout.
+
+A platform JWT needs `iss` = `auth.platform_issuer`, `aud` = `<public_url>/mcp`, `sub` = the
+user name, `exp` at most 5 minutes ahead, `scope`, and an RS256 or ES256 signature. An
+optional `act` names the calling agent.
+
+## Priority over local tools
+
+The server instructions and every tool description ask the agent to use these tools instead of
+its built-in ones. This is a request to the model, not a guarantee. To make sure the sandbox is
+used, disable the built-in tools. In Claude Code, add to the project's `.claude/settings.json`:
+
+```json
+{"permissions": {"deny": ["Bash", "Read", "Write", "Edit", "Glob", "Grep"]}}
+```
+
+With deepagents, turn off its filesystem tools; the names are the same.
+
+An agent following these descriptions works on the sandbox's files, not on local ones. Do not
+install the server in an agent that should edit a local project.
+
+## Scopes
+
+| Scope | Tools |
+|---|---|
+| `sandbox:files.read` | `ls`, `read_file`, `glob`, `grep` |
+| `sandbox:files.write` | `write_file`, `edit_file`, `delete` |
+| `sandbox:execute` | `execute` |
+
+## Paths
+
+All paths are rooted at your own tree; `execute` sees the same tree as `/`. `..` and symbolic
+links are rejected by the file tools. `/shared`, shared skills and shared HOME entries are
+read-only; administrators change them with the [HTTP folder API](API.md#folders), not with tools.
+System directories are visible inside `execute` only.
+
+## Tools
+
+| Tool | Arguments (default) | Result |
+|---|---|---|
+| `ls` | `path` | JSON array of `{path, type, size, modified_at, read_only}`. Directory paths end with `/`. |
+| `read_file` | `file_path`, `offset` (0), `limit` (1000) | Lines with line numbers. Binary and empty files return a short notice. |
+| `write_file` | `file_path`, `content` | Creates or overwrites; creates missing parent directories. |
+| `edit_file` | `file_path`, `old_string`, `new_string`, `replace_all` (false) | Exact replacement. `old_string` must be unique unless `replace_all`. |
+| `delete` | `file_path` | Deletes a file, or a directory with its contents. |
+| `glob` | `pattern`, `path` (`/`) | JSON array of paths. `*` stays in one directory, `**` spans them, `{a,b}` works. At most 5000. |
+| `grep` | `pattern`, `path`, `glob`, `output_mode` (`files_with_matches`), `ignore_case` (false) | Literal string search. `output_mode`: `files_with_matches`, `content`, `count`. At most 1000 matches, 10 seconds. |
+| `execute` | `command`, `timeout` (server setting, max 600), `cwd` (`/`) | `{exit_code, stdout, stderr, truncated, timed_out, duration_ms}` |
+
+`execute` runs `/bin/sh -c` in a new sandbox for every call; only files persist. `stdout` and
+`stderr` are each cut at 1 MiB. A timeout gives `exit_code` 124. Without bubblewrap on the
+server it fails with `EXEC_FAILED`.
+
+## Skills
+
+Create a skill by writing `/skills/<name>/SKILL.md` first; its frontmatter needs `name`
+(equal to the directory) and `description`. Then add files under `scripts/`, `references/` or
+`assets/`. Files in `scripts/` become executable. `/skills` is read-only inside `execute`.
+
+## Errors
+
+A failed tool call has `isError: true`. The text contains JSON after a prefix:
+
+```
+Error executing tool read_file: {"error": "NOT_FOUND", "message": "no such file or directory"}
+```
+
+Codes: `NOT_FOUND`, `PATH_ESCAPE`, `IS_DIRECTORY`, `NOT_DIRECTORY`, `ALREADY_EXISTS`,
+`TOO_LARGE`, `EDIT_AMBIGUOUS`, `EDIT_NOT_FOUND`, `READ_ONLY`, `PROTECTED`, `INVALID_NAME`,
+`INVALID_ARGUMENT`, `SKILL_INVALID`, `SKILL_LAYOUT`, `QUOTA_EXCEEDED`, `EXEC_FAILED`,
+`FORBIDDEN`. Invalid argument types are reported by the MCP library without this JSON.

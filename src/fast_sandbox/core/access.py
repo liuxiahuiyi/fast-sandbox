@@ -1,0 +1,207 @@
+"""Which content a virtual path refers to and what may be done with it.
+
+Every path rule lives here. The rules are pure: they never touch the file system. Symbolic
+link protection is separate and enforced by the file system adapter when a path is opened.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Set
+from dataclasses import dataclass
+from enum import Enum
+
+from fast_sandbox.core import skills
+from fast_sandbox.core.errors import (
+    InvalidArgument,
+    InvalidName,
+    IsDirectory,
+    NotFound,
+    PermissionDenied,
+    Protected,
+    ReadOnly,
+    SkillInvalid,
+    SkillLayout,
+)
+from fast_sandbox.core.paths import RESERVED_NAMES, TEMP_PREFIX
+
+SKILLS = "skills"
+SHARED = "shared"
+TMP = "tmp"
+Parts = tuple[str, ...]
+
+
+class Source(Enum):
+    OWN = "own"  # the tenant's own tree
+    SHARED = "shared"  # the shared directory
+    SHARED_SKILL = "shared_skill"
+    SHARED_HOME = "shared_home"
+
+
+@dataclass(frozen=True)
+class Target:
+    source: Source
+    parts: Parts  # relative to the source's root
+    home_index: int = 0  # which shared HOME directory, for SHARED_HOME
+
+    @property
+    def read_only(self) -> bool:
+        return self.source is not Source.OWN
+
+
+@dataclass(frozen=True)
+class FileWrite:
+    """What has to hold for a file to be written."""
+
+    requires_skill: str | None = None  # this skill must already exist
+    skill_md_of: str | None = None  # the content must be a valid SKILL.md of this skill
+    executable: bool = False
+
+
+@dataclass(frozen=True)
+class Upload:
+    """Where an uploaded folder (or shared HOME file) goes and what it has to satisfy."""
+
+    target: Target  # the folder or file to create or replace
+    skill: str | None = None  # the upload is this whole skill and must be valid
+    requires_skill: str | None = None  # this skill must already exist
+    scripts_depth: int | None = None  # leading parts of an entry that precede "scripts"
+
+
+@dataclass(frozen=True)
+class PathRules:
+    """The rules for one tenant, given which shared content currently exists."""
+
+    home: Parts
+    shared_skills: Set[str]
+    shared_home: Mapping[str, int]
+    has_shared: bool
+
+    def resolve(self, parts: Parts) -> Target:
+        """Where a path is read from. Raises ``NotFound`` for reserved names."""
+        if parts and parts[0] in RESERVED_NAMES:
+            raise NotFound
+        if parts and parts[0] == SHARED:
+            if not self.has_shared:
+                raise NotFound
+            return Target(Source.SHARED, parts[1:])
+        if len(parts) >= 2 and parts[0] == SKILLS and parts[1] in self.shared_skills:
+            return Target(Source.SHARED_SKILL, parts[1:])
+        depth = len(self.home)
+        if len(parts) > depth and parts[:depth] == self.home:
+            index = self.shared_home.get(parts[depth])
+            if index is not None:
+                return Target(Source.SHARED_HOME, parts[depth:], index)
+        return Target(Source.OWN, parts)
+
+    def writable(self, parts: Parts) -> Target:
+        """Where a path is written to. Only the tenant's own content qualifies."""
+        if parts and parts[0] in RESERVED_NAMES:
+            raise InvalidName
+        if parts and parts[0] == SHARED:
+            raise ReadOnly
+        target = self.resolve(parts)
+        if target.read_only:
+            raise ReadOnly
+        if parts and parts[-1].startswith(TEMP_PREFIX):
+            raise InvalidName
+        return target
+
+    def is_required_directory(self, parts: Parts) -> bool:
+        """The root, /skills, /tmp, and HOME with its parents."""
+        return not parts or parts in ((SKILLS,), (TMP,)) or parts == self.home[: len(parts)]
+
+    def check_delete(self, parts: Parts) -> Target:
+        if self.is_required_directory(parts):
+            raise Protected
+        target = self.writable(parts)
+        if len(parts) == 3 and parts[0] == SKILLS and parts[2] == skills.SKILL_FILE:
+            raise SkillInvalid("SKILL.md cannot be removed; delete the skill directory")
+        return target
+
+    def check_file(self, parts: Parts) -> tuple[Target, FileWrite]:
+        if self.is_required_directory(parts):
+            raise IsDirectory
+        target = self.writable(parts)
+        if parts[0] != SKILLS:
+            return target, FileWrite()
+        if len(parts) == 2:
+            raise SkillLayout("/skills may only contain skill directories")
+        name = parts[1]
+        if not skills.is_skill_name(name):
+            raise SkillInvalid("skill names use lowercase letters, digits and single hyphens")
+        if parts[2] == skills.SKILL_FILE:
+            if len(parts) != 3:
+                raise SkillLayout("SKILL.md must be a file")
+            return target, FileWrite(skill_md_of=name)
+        if parts[2] not in skills.SKILL_SUBDIRS or len(parts) == 3:
+            raise SkillLayout("a skill contains SKILL.md, scripts/, references/ and assets/")
+        return target, FileWrite(requires_skill=name, executable=parts[2] == "scripts")
+
+    def check_directory(self, parts: Parts) -> tuple[Target, str | None]:
+        """Return the target and the skill that must already exist, if any."""
+        target = self.writable(parts)
+        if not parts or parts[0] != SKILLS or len(parts) == 1:
+            return target, None
+        if len(parts) == 2:
+            raise SkillLayout("create a skill by writing /skills/<name>/SKILL.md")
+        if parts[2] not in skills.SKILL_SUBDIRS:
+            raise SkillLayout("a skill contains SKILL.md, scripts/, references/ and assets/")
+        return target, parts[1]
+
+    def check_upload(
+        self, scope: str, parent: Parts, name: str, *, is_file: bool, admin: bool
+    ) -> Upload:
+        """Uploading ``name`` into ``parent``, in the caller's tree or in shared content."""
+        if scope not in ("personal", "shared"):
+            raise InvalidArgument('scope must be "personal" or "shared"')
+        if scope == "shared" and not admin:
+            raise PermissionDenied("only administrators may change shared content")
+        final = (*parent, name)
+        if self.is_required_directory(final) or final == (SHARED,) or final[0] in RESERVED_NAMES:
+            raise Protected
+        if any(part.startswith(TEMP_PREFIX) for part in final):
+            raise InvalidName
+        depth = len(self.home)
+        in_home = parent[:depth] == self.home
+        if is_file and not (scope == "shared" and parent == self.home):
+            raise InvalidArgument("the archive must contain one folder")
+        if scope == "personal":
+            target = self.writable(final)
+        elif final[0] == SHARED:
+            if not self.has_shared:
+                raise NotFound("this server has no shared directory")
+            target = Target(Source.SHARED, final[1:])
+        elif final[0] == SKILLS:
+            target = Target(Source.SHARED_SKILL, final[1:])
+        elif in_home:
+            index = self.shared_home.get(final[depth], 0)  # new entries go to the first
+            if parent != self.home and final[depth] not in self.shared_home:
+                raise NotFound(f"no shared HOME entry: {final[depth]}")
+            target = Target(Source.SHARED_HOME, final[depth:], index)
+        else:
+            raise InvalidArgument("shared uploads go to /shared, /skills or HOME")
+        if final[0] != SKILLS:
+            return Upload(target)
+        if not skills.is_skill_name(final[1]):
+            raise SkillInvalid("skill names use lowercase letters, digits and single hyphens")
+        if len(final) == 2:
+            return Upload(target, skill=final[1], scripts_depth=0)
+        if final[2] not in skills.SKILL_SUBDIRS:
+            raise SkillLayout("a skill contains SKILL.md, scripts/, references/ and assets/")
+        scripts = 0 if final[2] == "scripts" else None
+        return Upload(target, requires_skill=final[1], scripts_depth=scripts)
+
+    def check_remove(self, parts: Parts, *, admin: bool) -> Target:
+        """Removing what the caller sees at ``parts``; shared content needs an administrator."""
+        if parts and parts[0] in RESERVED_NAMES:
+            raise NotFound
+        if self.is_required_directory(parts) or parts == (SHARED,):
+            raise Protected
+        target = self.resolve(parts)
+        if not target.read_only:
+            return self.check_delete(parts)
+        if not admin:
+            raise ReadOnly
+        if target.source is Source.SHARED_SKILL and target.parts[1:] == (skills.SKILL_FILE,):
+            raise SkillInvalid("SKILL.md cannot be removed; delete the skill directory")
+        return target

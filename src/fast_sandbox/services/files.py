@@ -1,0 +1,387 @@
+"""File operations shared by the MCP tools and the web UI."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections import defaultdict
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
+from itertools import islice
+from typing import BinaryIO, TypeVar
+
+from fast_sandbox.core import skills as skill_rules
+from fast_sandbox.core.access import SKILLS
+from fast_sandbox.core.errors import (
+    EditAmbiguous,
+    EditNotFound,
+    InvalidArgument,
+    NotFound,
+    QuotaExceeded,
+    SkillInvalid,
+    TooLarge,
+)
+from fast_sandbox.core.globbing import Glob
+from fast_sandbox.core.identity import SCOPE_READ, SCOPE_WRITE, Principal
+from fast_sandbox.core.paths import join, printable, split
+from fast_sandbox.ports.files import Entry, FileTree, Parts, Written
+from fast_sandbox.services.skills import Catalog, check_skill, validate_skill_md
+from fast_sandbox.services.tenancy import Tenants
+from fast_sandbox.services.view import TenantView
+
+T = TypeVar("T")
+MAX_GLOB_RESULTS = 5000
+MAX_GREP_MATCHES = 1000
+GREP_SECONDS = 10.0
+MAX_LINE_CHARS = 2000
+
+
+@dataclass(frozen=True)
+class Listing:
+    path: str
+    entry: Entry
+    read_only: bool
+
+
+@dataclass(frozen=True)
+class Page:
+    text: str
+    first_line: int  # 1-based
+    total_lines: int
+    binary: bool
+    size: int
+
+
+@dataclass(frozen=True)
+class Match:
+    path: str
+    line: int
+    text: str
+
+
+@dataclass(frozen=True)
+class GrepResult:
+    matches: list[Match]
+    truncated: bool
+
+
+class FileService:
+    def __init__(
+        self,
+        tenants: Tenants,
+        shared: FileTree | None,
+        catalog: Catalog,
+        *,
+        read_max_bytes: int,
+        write_max_bytes: int,
+        storage_max_bytes: int,
+    ) -> None:
+        self._tenants = tenants
+        self._shared = shared
+        self._catalog = catalog
+        self.read_max_bytes = read_max_bytes
+        self.write_max_bytes = write_max_bytes
+        self._storage_max = storage_max_bytes
+        self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._usage: dict[str, tuple[float, int]] = {}
+
+    @property
+    def home(self) -> str:
+        """The HOME path inside sandboxes."""
+        return join(self._tenants.home)
+
+    def lock(self, tenant: str) -> asyncio.Lock:
+        """Serializes every change to one tenant's tree."""
+        return self._locks[tenant]
+
+    def require_room(self, tenant: str, tree: FileTree, size: int) -> None:
+        if self._used(tenant, tree) + size > self._storage_max:
+            raise QuotaExceeded("tenant storage quota would be exceeded")
+
+    def invalidate_usage(self, tenant: str) -> None:
+        self._usage.pop(tenant, None)
+
+    def view(self, tenant: str) -> TenantView:
+        own = self._tenants.open(tenant)
+        return TenantView(own, self._shared, self._catalog, self._tenants.home)
+
+    async def _read(self, who: Principal, work: Callable[[TenantView], T]) -> T:
+        who.require(SCOPE_READ)
+        return await asyncio.to_thread(lambda: work(self.view(who.tenant)))
+
+    async def _write(self, who: Principal, work: Callable[[TenantView], T]) -> T:
+        who.require(SCOPE_WRITE)
+        async with self._locks[who.tenant]:
+            return await asyncio.to_thread(lambda: work(self.view(who.tenant)))
+
+    # -- reading ---------------------------------------------------------------
+
+    async def ls(self, who: Principal, path: str) -> list[Listing]:
+        parts = split(path)
+
+        def work(view: TenantView) -> list[Listing]:
+            return [
+                Listing(
+                    printable(join((*parts, e.name))),
+                    replace(e, name=printable(e.name)),
+                    view.is_read_only((*parts, e.name)),
+                )
+                for e in view.listdir(parts)
+            ]
+
+        return await self._read(who, work)
+
+    async def stat(self, who: Principal, path: str) -> Listing:
+        parts = split(path)
+        return await self._read(
+            who, lambda v: Listing(join(parts), v.stat(parts), v.is_read_only(parts))
+        )
+
+    async def open(self, who: Principal, path: str) -> tuple[BinaryIO, Entry]:
+        parts = split(path)
+        return await self._read(who, lambda v: (v.open_read(parts), v.stat(parts)))
+
+    async def read(self, who: Principal, path: str, offset: int = 0, limit: int = 1000) -> Page:
+        if offset < 0 or limit < 1:
+            raise InvalidArgument("offset must be at least 0 and limit at least 1")
+        parts = split(path)
+
+        def work(view: TenantView) -> Page:
+            with view.open_read(parts) as handle:
+                data = handle.read(self.read_max_bytes + 1)
+            if len(data) > self.read_max_bytes:
+                raise TooLarge(f"file is larger than {self.read_max_bytes} bytes")
+            text = None if b"\0" in data else _decode(data)
+            if text is None:
+                return Page("", 0, 0, True, len(data))
+            lines = text.split("\n")
+            if lines and lines[-1] == "":
+                lines.pop()
+            if lines and offset >= len(lines):
+                raise InvalidArgument(f"offset is past the end of the file ({len(lines)} lines)")
+            chosen = lines[offset : offset + limit]
+            return Page("\n".join(chosen), offset + 1, len(lines), False, len(data))
+
+        return await self._read(who, work)
+
+    async def glob(self, who: Principal, pattern: str, path: str | None = None) -> list[str]:
+        base = () if pattern.startswith("/") else split(path or "/")
+        matcher = Glob(pattern.lstrip("/"))
+
+        def work(view: TenantView) -> list[str]:
+            _require_dir(view, base)
+            found = (
+                printable(join(p)) for p, _ in view.walk(base) if matcher.matches(p[len(base) :])
+            )
+            return sorted(islice(found, MAX_GLOB_RESULTS))
+
+        return await self._read(who, work)
+
+    async def grep(
+        self,
+        who: Principal,
+        pattern: str,
+        path: str | None = None,
+        glob: str | None = None,
+        ignore_case: bool = False,
+    ) -> GrepResult:
+        """Search for a literal string."""
+        if not pattern:
+            raise InvalidArgument("pattern must not be empty")
+        base = split(path or "/")
+        needle = pattern.casefold() if ignore_case else pattern
+        matcher = Glob(glob.lstrip("/")) if glob else None
+
+        def selected(parts: Parts) -> bool:
+            if matcher is None:
+                return True
+            relative = parts[len(base) :] or parts[-1:]
+            return matcher.matches(relative if glob and "/" in glob else relative[-1:])
+
+        def work(view: TenantView) -> GrepResult:
+            deadline = time.monotonic() + GREP_SECONDS
+            matches: list[Match] = []
+            single = view.stat(base).kind == "file"
+            files: Iterable[tuple[Parts, Entry]] = (
+                [(base, view.stat(base))] if single else view.walk(base)
+            )
+            for parts, entry in files:
+                if time.monotonic() > deadline:
+                    return GrepResult(matches, True)
+                if entry.kind != "file" or entry.size > self.read_max_bytes or not selected(parts):
+                    continue
+                try:
+                    with view.open_read(parts) as handle:
+                        data = handle.read(self.read_max_bytes)
+                except (NotFound, PermissionError):
+                    continue
+                if b"\0" in data:
+                    continue
+                for number, line in enumerate(data.decode("utf-8", "replace").split("\n"), 1):
+                    if needle in (line.casefold() if ignore_case else line):
+                        matches.append(Match(printable(join(parts)), number, line[:MAX_LINE_CHARS]))
+                        if len(matches) >= MAX_GREP_MATCHES:
+                            return GrepResult(matches, True)
+            return GrepResult(matches, False)
+
+        return await self._read(who, work)
+
+    # -- writing ---------------------------------------------------------------
+
+    async def write(
+        self,
+        who: Principal,
+        path: str,
+        chunks: Iterable[bytes],
+        *,
+        overwrite: bool = True,
+        max_bytes: int | None = None,
+    ) -> Written:
+        parts = split(path)
+        limit = max_bytes or self.write_max_bytes
+        return await self._write(
+            who, lambda v: self._store(who.tenant, v, parts, chunks, overwrite, limit)
+        )
+
+    async def edit(
+        self, who: Principal, path: str, old: str, new: str, replace_all: bool = False
+    ) -> tuple[int, Written]:
+        if not old:
+            raise InvalidArgument("old_string must not be empty")
+        if old == new:
+            raise InvalidArgument("new_string must differ from old_string")
+        parts = split(path)
+
+        def work(view: TenantView) -> tuple[int, Written]:
+            view.rules.writable(parts)
+            with view.open_read(parts) as handle:
+                data = handle.read(self.write_max_bytes + 1)
+            if len(data) > self.write_max_bytes:
+                raise TooLarge
+            text = None if b"\0" in data else _decode(data)
+            if text is None:
+                raise InvalidArgument("cannot edit a binary file")
+            count = text.count(old)
+            if count == 0:
+                raise EditNotFound
+            if count > 1 and not replace_all:
+                raise EditAmbiguous
+            try:
+                result = text.replace(old, new).encode("utf-8")
+            except UnicodeEncodeError:
+                raise InvalidArgument("new_string is not valid Unicode") from None
+            written = self._store(who.tenant, view, parts, [result], True, self.write_max_bytes)
+            return count, written
+
+        return await self._write(who, work)
+
+    async def mkdir(self, who: Principal, path: str, parents: bool = False) -> None:
+        parts = split(path)
+
+        def work(view: TenantView) -> None:
+            target, skill = view.rules.check_directory(parts)
+            if skill:
+                _require_skill(view, skill)
+            location = view.location(target)
+            location.tree.mkdir(location.parts, parents=parents)
+
+        await self._write(who, work)
+
+    async def delete(self, who: Principal, path: str, recursive: bool = True) -> None:
+        parts = split(path)
+
+        def work(view: TenantView) -> None:
+            location = view.location(view.rules.check_delete(parts))
+            location.tree.remove(location.parts, recursive=recursive)
+            self.invalidate_usage(who.tenant)
+
+        await self._write(who, work)
+
+    async def skill_problems(self, who: Principal) -> dict[str, str]:
+        """Tenant skills that do not follow the format, with the reason."""
+
+        def work(view: TenantView) -> dict[str, str]:
+            problems = {}
+            for entry in view.own.listdir((SKILLS,)):
+                if entry.name in view.catalog.shared_skills() or entry.kind != "dir":
+                    continue
+                if problem := check_skill(view.own, (SKILLS, entry.name)):
+                    problems[entry.name] = problem
+            return problems
+
+        return await self._read(who, work)
+
+    # -- helpers ---------------------------------------------------------------
+
+    def _store(
+        self,
+        tenant: str,
+        view: TenantView,
+        parts: Parts,
+        chunks: Iterable[bytes],
+        overwrite: bool,
+        limit: int,
+    ) -> Written:
+        target, rule = view.rules.check_file(parts)
+        if rule.requires_skill:
+            _require_skill(view, rule.requires_skill)
+        if rule.skill_md_of:
+            content = _collect(chunks, skill_rules.MAX_SKILL_MD_BYTES)
+            validate_skill_md(rule.skill_md_of, content)
+            chunks = [content]
+        location = view.location(target)
+        used = self._used(tenant, view.own)
+        room = self._storage_max - used
+        if room <= 0:
+            raise QuotaExceeded("tenant storage quota is used up")
+        try:
+            written = location.tree.write(
+                location.parts,
+                chunks,
+                overwrite=overwrite,
+                executable=rule.executable,
+                max_bytes=min(limit, room),
+            )
+        except TooLarge:
+            if room < limit:
+                raise QuotaExceeded("tenant storage quota would be exceeded") from None
+            raise TooLarge(f"content is larger than {limit} bytes") from None
+        stamp, value = self._usage[tenant]
+        self._usage[tenant] = (stamp, value + written.size)
+        return written
+
+    def _used(self, tenant: str, tree: FileTree) -> int:
+        cached = self._usage.get(tenant)
+        if cached and time.monotonic() - cached[0] < 30:
+            return cached[1]
+        value = tree.disk_usage()
+        self._usage[tenant] = (time.monotonic(), value)
+        return value
+
+
+def _require_skill(view: TenantView, name: str) -> None:
+    try:
+        view.stat((SKILLS, name, skill_rules.SKILL_FILE))
+    except NotFound:
+        raise SkillInvalid("write SKILL.md before adding other files") from None
+
+
+def _require_dir(view: TenantView, parts: Parts) -> None:
+    if view.stat(parts).kind != "dir":
+        raise InvalidArgument("path must be a directory")
+
+
+def _collect(chunks: Iterable[bytes], limit: int) -> bytes:
+    data = bytearray()
+    for chunk in chunks:
+        data += chunk
+        if len(data) > limit:
+            raise TooLarge("SKILL.md is larger than 1 MiB")
+    return bytes(data)
+
+
+def _decode(data: bytes) -> str | None:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None

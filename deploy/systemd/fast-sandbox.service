@@ -1,0 +1,18 @@
+[Unit]
+Description=fast-sandbox MCP server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=fast-sandbox
+Group=fast-sandbox
+ExecStart=/opt/fast-sandbox/venv/bin/fast-sandbox serve --config /etc/fast-sandbox/config.toml
+Restart=on-failure
+Delegate=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/fast-sandbox /var/log/fast-sandbox
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

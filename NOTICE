@@ -1,0 +1,4 @@
+fast-sandbox
+
+At run time this project executes bubblewrap (LGPL-2.0-or-later) and, optionally, pasta
+(GPL-2.0-or-later) as separate programs. It does not link against them or include their code.

@@ -1,0 +1,92 @@
+"""Shared HTTP helpers and the outer ASGI middleware."""
+
+from __future__ import annotations
+
+from urllib.parse import urlsplit
+
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from fast_sandbox.core.errors import PermissionDenied, SandboxError, Unauthenticated
+from fast_sandbox.interfaces.context import Services
+from fast_sandbox.interfaces.mcp.server import PRINCIPAL_KEY
+
+_STATUS = {
+    "UNAUTHENTICATED": 401,
+    "FORBIDDEN": 403,
+    "READ_ONLY": 403,
+    "PROTECTED": 403,
+    "NOT_FOUND": 404,
+    "ALREADY_EXISTS": 409,
+    "TOO_LARGE": 413,
+    "INVALID_ARGUMENT": 400,
+    "QUOTA_EXCEEDED": 507,
+}
+_SECURITY_HEADERS = [
+    (b"content-security-policy",
+     b"default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"no-referrer"),
+]  # fmt: skip
+
+
+def error_response(error: SandboxError) -> JSONResponse:
+    headers = {"WWW-Authenticate": "Bearer"} if error.code == "UNAUTHENTICATED" else None
+    return JSONResponse(
+        {"error": error.code, "message": error.message},
+        status_code=_STATUS.get(error.code, 400),
+        headers=headers,
+    )
+
+
+class Gateway:
+    """Authenticate /mcp with a Bearer credential and add security headers everywhere."""
+
+    def __init__(self, app: ASGIApp, services: Services) -> None:
+        self.app = app
+        self.services = services
+        public = urlsplit(services.public_url).hostname or ""
+        self.hosts = {"localhost", "127.0.0.1", "::1", public}
+
+    def _check_source(self, scope: Scope) -> None:
+        """Without authentication, stop other web sites from driving the server.
+
+        The Host check defeats DNS rebinding and the Origin check cross-site requests.
+        """
+        headers = dict(scope["headers"])
+        host = headers.get(b"host", b"").decode("latin-1")
+        origin = headers.get(b"origin", b"").decode("latin-1")
+        if urlsplit(f"//{host}").hostname not in self.hosts:
+            raise PermissionDenied("unexpected Host header; use the address in server.public_url")
+        if origin and urlsplit(origin).netloc != host:
+            raise PermissionDenied("cross-origin requests are not allowed")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_secured(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                message["headers"] = [*message.get("headers", []), *_SECURITY_HEADERS]
+            await send(message)
+
+        anonymous = self.services.anonymous
+        if anonymous:
+            try:
+                self._check_source(scope)
+            except SandboxError as error:
+                await error_response(error)(scope, receive, send_secured)
+                return
+            scope[PRINCIPAL_KEY] = anonymous
+        elif scope["path"].rstrip("/") == "/mcp":
+            header = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
+            kind, _, credential = header.partition(" ")
+            try:
+                if kind.lower() != "bearer" or not credential.strip():
+                    raise Unauthenticated("a Bearer credential is required")
+                scope[PRINCIPAL_KEY] = await self.services.bearer.authenticate(credential.strip())
+            except SandboxError as error:
+                await error_response(error)(scope, receive, send_secured)
+                return
+        await self.app(scope, receive, send_secured)

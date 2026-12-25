@@ -1,0 +1,121 @@
+"""Run a throwaway local server with sample data, for trying the tools and the UI.
+
+    uv run python scripts/dev_local.py
+
+Everything lives in /tmp/fast-sandbox. For development only: it creates a login session without
+an identity provider.
+
+To test a real OpenID Connect login, create ./dev.local.toml (ignored by git):
+
+    [auth]
+    user_claim = "preferred_username"
+    [ui]
+    login = "oidc"
+    oidc_issuer = "https://idp.example.com/realms/agents"
+    oidc_client_id = "..."
+    oidc_client_secret_file = "/tmp/fast-sandbox/oidc_secret"
+    # oidc_user_source = "userinfo"   # if the provider returns no id_token
+
+and register http://127.0.0.1:8443/home/callback as a redirect URI. It is used once
+oidc_client_id is filled in.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+
+from fast_sandbox.app import create_application
+from fast_sandbox.config import Config
+from fast_sandbox.core.identity import ALL_SCOPES
+
+BASE = Path("/tmp/fast-sandbox")  # noqa: S108
+PORT = 8443
+URL = f"http://127.0.0.1:{PORT}"
+SKILL = "---\nname: hello\ndescription: A sample shared skill.\n---\nSay hello.\n"
+
+
+OVERRIDES = Path(__file__).resolve().parent.parent / "dev.local.toml"
+
+
+def overrides() -> dict[str, Any]:
+    """Login settings of the developer, or nothing if they are not complete yet."""
+    if not OVERRIDES.exists():
+        return {}
+    data = tomllib.loads(OVERRIDES.read_text(encoding="utf-8"))
+    disabled = data.get("auth", {}).get("disabled")
+    return data if disabled or data.get("ui", {}).get("oidc_client_id") else {}
+
+
+def prepare() -> Config:
+    samples = {
+        "shared/guide.txt": "shared, read-only\n",
+        "shared-skills/hello/SKILL.md": SKILL,
+        "shared-home/.mytool/token": "shared-token\n",
+    }
+    BASE.mkdir(mode=0o700, exist_ok=True)
+    if BASE.stat().st_uid != os.getuid():  # /tmp is shared with other local users
+        raise SystemExit(f"{BASE} belongs to another user")
+    for name, content in samples.items():
+        path = BASE / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    data: dict[str, Any] = {
+        "server": {"listen": f"127.0.0.1:{PORT}", "public_url": URL},
+        "tenancy": {
+            "workspace_root": BASE / "workspace",
+            "shared_root": BASE / "shared",
+            "shared_skills_root": BASE / "shared-skills",
+        },
+        "sandbox": {
+            "shared_home": [BASE / "shared-home"],
+            "allow_degraded": ["proc", "network", "limits"],
+        },
+        # Never contacted: the session below replaces the login.
+        "ui": {"login": "oidc", "oidc_issuer": "https://idp.invalid", "oidc_client_id": "dev"},
+        "database": {"url": f"sqlite:///{BASE}/db/fs.db"},
+        "audit": {"path": BASE / "log" / "audit.jsonl"},
+    }
+    for section, values in overrides().items():
+        data[section] = {**data.get(section, {}), **values}
+    return Config.model_validate(data)
+
+
+def main() -> None:
+    application = create_application(prepare())
+    services = application.services
+
+    async def credentials() -> tuple[str, str]:
+        token, _ = await services.tokens.create("alice", "local", ALL_SCOPES)
+        session = await services.sessions.create("alice")
+        await application.engine.dispose()  # connections belong to this event loop
+        return token, session
+
+    token, session = asyncio.run(credentials())
+    if overrides().get("auth", {}).get("disabled"):
+        ui = f"UI     open {URL}/home (authentication is disabled)"
+    elif overrides():
+        ui = f"UI     open {URL}/home and log in"
+    else:
+        if OVERRIDES.exists():
+            print(f"{OVERRIDES.name}: oidc_client_id is empty, using a local session instead")
+        ui = (
+            f"UI     open {URL}/home, run this in the browser console, then reload:\n"
+            f'       document.cookie = "fs_session={session}; path=/"'
+        )
+    print(f"""
+{ui}
+
+MCP    claude mcp add --transport http sandbox {URL}/mcp \\
+         --header "Authorization: Bearer {token}"
+""")
+    uvicorn.run(application.asgi, host="127.0.0.1", port=PORT)
+
+
+if __name__ == "__main__":
+    main()

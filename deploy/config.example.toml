@@ -1,0 +1,56 @@
+# For trying the server out. /tmp is cleared by reboots and is private to a systemd service with
+# PrivateTmp, so a real deployment uses persistent paths such as /var/lib/fast-sandbox and
+# /var/log/fast-sandbox.
+
+[server]
+listen = "127.0.0.1:8443"                 # terminate TLS in a reverse proxy
+public_url = "http://127.0.0.1:8443"      # the address clients use
+
+[tenancy]
+tenant = "dynamic"                        # or a fixed tenant name
+workspace_root = "/tmp/fast-sandbox/workspace"
+# shared_root = "/tmp/fast-sandbox/shared"
+# shared_skills_root = "/tmp/fast-sandbox/shared-skills"
+
+[sandbox]
+# shared_home = ["/tmp/fast-sandbox/shared-home"]
+network = "allow"                         # allow | deny
+allow_degraded = []                       # "proc", "network", "limits"; see docs/DEPLOYMENT.md
+required_commands = ["sh", "python3"]
+
+[limits]
+read_mb = 10
+upload_mb = 100
+storage_mb = 1024
+
+# Development only: no authentication at all. Every request acts as "dev".
+# [auth]
+# disabled = true
+# disabled_allow_remote = false           # required to do this on a non-local listen address
+
+# Users who may upload and delete shared content.
+# [auth]
+# admins = ["alice"]
+
+# Short-lived JWTs from an agent platform (optional).
+# [auth]
+# platform_issuer = "agent-platform"
+# platform_jwks = "https://platform.example.com/.well-known/jwks.json"
+# user_claim = "preferred_username"
+
+[ui]
+enabled = false
+# enabled = true
+# login = "oidc"
+# oidc_issuer = "https://idp.example.com/realms/agents"
+# oidc_client_id = "fast-sandbox-ui"
+# oidc_client_secret_file = "/tmp/fast-sandbox/oidc_secret"
+# oidc_user_source = "id_token"            # "userinfo" if the provider returns no id_token
+
+[database]
+url = "sqlite:////tmp/fast-sandbox/db/fast-sandbox.db"
+
+[audit]
+path = "/tmp/fast-sandbox/log/audit.jsonl"
+max_mb = 100
+keep = 10
