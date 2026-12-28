@@ -2,7 +2,7 @@
 // All server data is inserted with textContent; no HTML is built from strings.
 
 const $ = (id) => document.getElementById(id);
-const state = { me: null, path: "/", expanded: new Set(["/"]) };
+const state = { me: null, path: "/", expanded: new Set(["/"]), previewing: null, editor: null };
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -161,11 +161,72 @@ function entryRow(entry) {
   return row;
 }
 
+const isImage = (name) => /\.(png|jpe?g|gif|webp)$/i.test(name);
+const isDirty = () => Boolean(state.editor) && state.editor.area.value !== state.editor.initial;
+const mayDiscard = () => !isDirty() || confirm("放弃未保存的修改？");
+
+function setEditing(editor) {
+  state.editor = editor;
+  const entry = state.previewing;
+  const editable = Boolean(entry) && !entry.read_only && !isImage(entry.name) &&
+    entry.size <= state.me.read_max_bytes;
+  $("preview-edit").hidden = Boolean(editor) || !editable;
+  $("preview-save").hidden = $("preview-cancel").hidden = !editor;
+}
+
+function closePreview() {
+  state.previewing = null;
+  setEditing(null);
+  $("preview").hidden = true;
+}
+
+async function startEditing() {
+  const { path } = state.previewing;
+  const { text, version } = await api("content?path=" + q(path));
+  // A text area only keeps "\n"; remember the file's line ending so saving does not change it.
+  const crlf = text.split("\r\n").length - 1;
+  const lines = text.split("\n").length - 1;
+  const mixed = crlf > 0 && crlf < lines;
+  if (mixed && !confirm("此文件混用了两种换行符，保存后会统一为 LF。继续编辑？")) return;
+  const area = el("textarea", "ov-preview__editor");
+  area.spellcheck = false;
+  area.value = text;
+  $("preview-body").replaceChildren(area);
+  setEditing({ path, version, area, initial: area.value, newline: crlf && !mixed ? "\r\n" : "\n" });
+  area.focus();
+}
+
+async function save() {
+  const editor = state.editor;
+  if (!editor) return;
+  const value = editor.area.value;
+  const content = value.replace(/\n/g, editor.newline);
+  const send = (version) => api(`content?path=${q(editor.path)}&version=${q(version)}`, {
+    method: "PUT", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: content,
+  });
+  let saved;
+  try {
+    saved = await send(editor.version);
+  } catch (error) {
+    if (error.code !== "CONFLICT") throw error;
+    if (!confirm("文件在你编辑期间被修改或删除。要用你的内容覆盖吗？\n选择取消会保留编辑内容。")) return;
+    saved = await send((await api("content?path=" + q(editor.path))).version);
+  }
+  editor.version = saved.version;
+  editor.initial = value;
+  if (state.previewing) state.previewing.size = saved.size;
+  notify("已保存");
+  await openDirectory(state.path);
+}
+
 async function preview(entry) {
+  if (!mayDiscard()) return;
+  state.previewing = entry;
+  setEditing(null);
   const body = $("preview-body");
   body.replaceChildren();
   $("preview-name").textContent = entry.path;
-  if (/\.(png|jpe?g|gif|webp)$/i.test(entry.name)) {
+  if (isImage(entry.name)) {
     const image = el("img");
     image.alt = entry.name;
     image.src = "/api/v1/raw?path=" + q(entry.path);
@@ -179,6 +240,7 @@ async function preview(entry) {
       if (page.total_lines > lines.length) text += "\n… 仅显示前 " + lines.length + " 行";
     }
     body.append(el("pre", "ov-preview__text", text));
+    if (page.binary) $("preview-edit").hidden = true;
   }
   $("preview").hidden = false;
 }
@@ -188,15 +250,16 @@ async function remove(entry) {
   const scope = entry.read_only ? "这是共享内容，删除后所有用户都不再可见。" : "";
   if (!confirm(`删除${what} ${entry.path}？${scope}此操作无法撤销。`)) return;
   await api("tree?path=" + q(entry.path), { method: "DELETE" });
-  $("preview").hidden = true;
+  if (state.previewing && within(state.previewing.path, entry.path)) closePreview();
   await openDirectory(state.path);
 }
 
 async function uploadFiles(files) {
   const directory = state.path;
+  const tooLarge = [];
   for (const file of files) {
     if (file.size > state.me.upload_max_bytes) {
-      notify(file.name + " 超过上传大小上限", true);
+      tooLarge.push(file.name);
       continue;
     }
     const send = (overwrite) => {
@@ -212,7 +275,8 @@ async function uploadFiles(files) {
     }
   }
   await openDirectory(directory);
-  notify("上传完成");
+  if (tooLarge.length) notify("超过上传大小上限，未上传：" + tooLarge.join("、"), true);
+  else notify("上传完成");
 }
 
 async function uploadFolder(files) {
@@ -278,7 +342,21 @@ for (const tab of document.querySelectorAll(".ov-tabs__item")) {
   tab.addEventListener("click", () => { if (state.me) showView(tab.dataset.view); });
 }
 $("refresh").addEventListener("click", () => run(() => openDirectory(state.path)));
-$("preview-close").addEventListener("click", () => { $("preview").hidden = true; });
+$("preview-close").addEventListener("click", () => { if (mayDiscard()) closePreview(); });
+$("preview-edit").addEventListener("click", () => run(startEditing));
+$("preview-save").addEventListener("click", () => run(save));
+$("preview-cancel").addEventListener("click", () => {
+  if (!mayDiscard()) return;
+  setEditing(null);
+  run(() => preview(state.previewing));
+});
+document.addEventListener("keydown", (event) => {
+  if (state.editor && (event.metaKey || event.ctrlKey) && event.key === "s") {
+    event.preventDefault();
+    run(save);
+  }
+});
+window.addEventListener("beforeunload", (event) => { if (isDirty()) event.preventDefault(); });
 $("upload").addEventListener("click", () => $("upload-input").click());
 $("upload-input").addEventListener("change", (event) => {
   const files = [...event.target.files];

@@ -46,7 +46,7 @@ skills and shared HOME entries are read-only. URL-encode query parameters.
 | 401 | `UNAUTHENTICATED` |
 | 403 | `FORBIDDEN`, `READ_ONLY`, `PROTECTED` |
 | 404 | `NOT_FOUND` |
-| 409 | `ALREADY_EXISTS` |
+| 409 | `ALREADY_EXISTS`, `CONFLICT` |
 | 413 | `TOO_LARGE` |
 | 507 | `QUOTA_EXCEEDED` |
 
@@ -57,7 +57,7 @@ skills and shared HOME entries are read-only. URL-encode query parameters.
 ```json
 {"username": "alice", "tenant": "alice", "admin": false, "home": "/home/fast-sandbox",
  "csrf_token": "...",
- "upload_max_bytes": 104857600, "mcp_url": "https://sandbox.example.com/mcp"}
+ "upload_max_bytes": 104857600, "read_max_bytes": 10485760, "mcp_url": "https://sandbox.example.com/mcp"}
 ```
 
 ### `POST /api/v1/logout`
@@ -89,6 +89,21 @@ Returns `path`, `type`, `size`, `modified_at` and `read_only`.
 ```
 
 Files larger than `limits.read_mb` return `TOO_LARGE`; use download.
+
+### `GET /api/v1/content?path=/a.txt`
+
+The exact text of a UTF-8 file up to `limits.read_mb`, for editing.
+
+```json
+{"text": "line 1\r\nline 2\n", "version": "<sha256 of the file>"}
+```
+
+### `PUT /api/v1/content?path=/a.txt&version=<version>`
+
+Replaces an existing text file with the request body (UTF-8, at most `limits.read_mb`, with a
+`Content-Length` header). Returns `size` and the new `version`. If the file was changed or
+removed since it was read, it returns `409 CONFLICT` and writes nothing. A command running in a
+sandbox at the same moment is not covered by this check.
 
 ### `GET /api/v1/raw?path=/a.png`
 

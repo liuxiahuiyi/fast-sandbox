@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
@@ -13,6 +14,7 @@ from typing import BinaryIO, TypeVar
 from fast_sandbox.core import skills as skill_rules
 from fast_sandbox.core.access import SKILLS
 from fast_sandbox.core.errors import (
+    Conflict,
     EditAmbiguous,
     EditNotFound,
     InvalidArgument,
@@ -251,7 +253,45 @@ class FileService:
 
         return await self._search(who, work)
 
+    async def load(self, who: Principal, path: str) -> tuple[str, str]:
+        """The exact text of a file and the version to pass to ``save``."""
+        parts = split(path)
+
+        def work(view: TenantView) -> tuple[str, str]:
+            data = self._content(view, parts)
+            text = None if b"\0" in data else _decode(data)
+            if text is None:
+                raise InvalidArgument("not a UTF-8 text file")
+            return text, hashlib.sha256(data).hexdigest()
+
+        return await self._read(who, work)
+
+    def _content(self, view: TenantView, parts: Parts) -> bytes:
+        with view.open_read(parts) as handle:
+            data = handle.read(self.read_max_bytes + 1)
+        if len(data) > self.read_max_bytes:
+            raise TooLarge(f"file is larger than {self.read_max_bytes} bytes")
+        return data
+
     # -- writing ---------------------------------------------------------------
+
+    async def save(self, who: Principal, path: str, data: bytes, version: str) -> Written:
+        """Replace an existing text file, unless it changed since ``load``."""
+        parts = split(path)
+        if b"\0" in data or _decode(data) is None:
+            raise InvalidArgument("content must be UTF-8 text")
+
+        def work(view: TenantView) -> Written:
+            view.rules.check_file(parts)
+            try:
+                current = self._content(view, parts)
+            except (NotFound, TooLarge):
+                raise Conflict from None
+            if hashlib.sha256(current).hexdigest() != version:
+                raise Conflict
+            return self._store(who.tenant, view, parts, [data], True, self.write_max_bytes)
+
+        return await self._write(who, work)
 
     async def write(
         self,

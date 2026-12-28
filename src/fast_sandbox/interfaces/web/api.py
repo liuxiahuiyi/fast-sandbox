@@ -76,6 +76,8 @@ class WebApi:
         routes = [Route(path, self._wrap(h), methods=["GET"]) for path, h in get.items()]
         routes += [Route(path, self._wrap(h), methods=["POST"]) for path, h in post.items()]
         routes.append(Route("/api/v1/tree", self._wrap(self.delete_tree), methods=["DELETE"]))
+        routes.append(Route("/api/v1/content", self._wrap(self.load_content), methods=["GET"]))
+        routes.append(Route("/api/v1/content", self._wrap(self.save_content), methods=["PUT"]))
         routes.append(Route("/home/login", self._wrap(self.login), methods=["GET"]))
         routes.append(Route("/home/callback", self._wrap(self.login_callback), methods=["GET"]))
         return routes
@@ -159,6 +161,7 @@ class WebApi:
             "home": self.services.files.home,
             "csrf_token": csrf,
             "upload_max_bytes": self.services.upload_max_bytes,
+            "read_max_bytes": self.services.files.read_max_bytes,
             "mcp_url": f"{self.services.public_url}/mcp",
         }
 
@@ -279,7 +282,28 @@ class WebApi:
             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{name}"},
         )
 
+    async def load_content(self, request: Request) -> Response:
+        who = await self._reader(request)
+        text, version = await self.services.files.load(who, request.query_params.get("path", ""))
+        return JSONResponse({"text": text, "version": version})
+
     # -- writing ---------------------------------------------------------------
+
+    async def save_content(self, request: Request) -> Response:
+        who = await self._writer(request)
+        limit = self.services.files.write_max_bytes
+        length = request.headers.get("content-length", "")
+        if not length.isdigit() or int(length) > limit:
+            raise TooLarge(f"send at most {limit} bytes, with a Content-Length header")
+        path = request.query_params.get("path", "")
+        version = request.query_params.get("version", "")
+        if not version:
+            raise InvalidArgument("pass the version returned when the file was opened")
+        data = await request.body()
+        async with audited(self.services.audit, who, "save", {"path": path}) as record:
+            written = await self.services.files.save(who, path, data, version)
+            record.update(bytes=written.size, sha256=written.sha256)
+        return JSONResponse({"size": written.size, "version": written.sha256})
 
     async def upload(self, request: Request) -> Response:
         who = await self._writer(request)

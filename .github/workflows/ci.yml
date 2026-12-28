@@ -18,3 +18,5 @@ jobs:
       - run: uv run mypy
       - run: uv run lint-imports
       - run: uv run pytest
+        env:
+          REQUIRE_BROWSER: "1"

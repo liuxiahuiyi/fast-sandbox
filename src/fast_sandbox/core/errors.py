@@ -44,6 +44,12 @@ class AlreadyExists(SandboxError):
     code = "ALREADY_EXISTS"
 
 
+class Conflict(SandboxError):
+    """the file was changed since it was opened"""
+
+    code = "CONFLICT"
+
+
 class TooLarge(SandboxError):
     """content exceeds the size limit"""
 

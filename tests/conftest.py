@@ -12,6 +12,7 @@ import pytest
 import uvicorn
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from playwright.sync_api import Browser, Error, sync_playwright
 
 from fast_sandbox.app import Application, create_application
 from fast_sandbox.config import Config
@@ -97,3 +98,17 @@ def serve(config: Config, base: Path) -> Iterator[Server]:
 @pytest.fixture
 def server(tmp_path: Path) -> Iterator[Server]:
     yield from serve(make_config(tmp_path, free_port()), tmp_path)
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Browser]:
+    """Google Chrome. Tests are skipped without it unless REQUIRE_BROWSER=1 (set in CI)."""
+    with sync_playwright() as playwright:
+        try:
+            launched = playwright.chromium.launch(channel="chrome")
+        except Error as error:
+            if os.environ.get("REQUIRE_BROWSER") == "1":
+                raise
+            pytest.skip(f"Google Chrome is not available: {str(error).splitlines()[0]}")
+        yield launched
+        launched.close()
