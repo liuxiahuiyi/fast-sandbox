@@ -158,7 +158,7 @@ def create_application(config: Config) -> Application:
         shared,
         Catalog(skills, homes),
         read_max_bytes=limits.read_mb * 1024 * 1024,
-        write_max_bytes=limits.upload_mb * 1024 * 1024,
+        write_max_bytes=limits.read_mb * 1024 * 1024,  # what a tool can read back
         storage_max_bytes=limits.storage_mb * 1024 * 1024,
     )
     sandbox = create_sandbox(
@@ -168,6 +168,7 @@ def create_application(config: Config) -> Application:
             cpu_percent=config.sandbox.cpu_percent,
             allow_degraded=frozenset(config.sandbox.allow_degraded),
             required_commands=config.sandbox.required_commands,
+            max_concurrency=config.sandbox.max_concurrency,
         )
     )
     for name, value in sandbox.report.items():

@@ -340,3 +340,14 @@ class LocalTree:
         with self._dir(parts) as fd, _translate():
             _visit(fd, count, lambda fd, name: None)
         return sizes[0]
+
+    def signature(self, parts: Parts) -> int:
+        seen: list[tuple[object, ...]] = []
+
+        def file(fd: int, name: str, info: os.stat_result) -> None:
+            stamp = (info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            seen.append((*_identity(fd), name, info.st_ino, *stamp))
+
+        with self._dir(parts) as fd, _translate():
+            _visit(fd, file, lambda parent, name: seen.append((*_identity(parent), name)))
+        return hash(frozenset(seen))

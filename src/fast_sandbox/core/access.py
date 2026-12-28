@@ -64,7 +64,12 @@ class Upload:
     target: Target  # the folder or file to create or replace
     skill: str | None = None  # the upload is this whole skill and must be valid
     requires_skill: str | None = None  # this skill must already exist
-    scripts_depth: int | None = None  # leading parts of an entry that precede "scripts"
+    path: Parts = ()  # virtual path of the uploaded folder or file
+
+    def is_script(self, relative: Parts) -> bool:
+        """Whether an uploaded file ends up below a skill's scripts/ directory."""
+        full = (*self.path, *relative)
+        return len(full) > 3 and full[0] == SKILLS and full[2] == "scripts"
 
 
 @dataclass(frozen=True)
@@ -181,15 +186,14 @@ class PathRules:
         else:
             raise InvalidArgument("shared uploads go to /shared, /skills or HOME")
         if final[0] != SKILLS:
-            return Upload(target)
+            return Upload(target, path=final)
         if not skills.is_skill_name(final[1]):
             raise SkillInvalid("skill names use lowercase letters, digits and single hyphens")
         if len(final) == 2:
-            return Upload(target, skill=final[1], scripts_depth=0)
+            return Upload(target, skill=final[1], path=final)
         if final[2] not in skills.SKILL_SUBDIRS:
             raise SkillLayout("a skill contains SKILL.md, scripts/, references/ and assets/")
-        scripts = 0 if final[2] == "scripts" else None
-        return Upload(target, requires_skill=final[1], scripts_depth=scripts)
+        return Upload(target, requires_skill=final[1], path=final)
 
     def check_remove(self, parts: Parts, *, admin: bool) -> Target:
         """Removing what the caller sees at ``parts``; shared content needs an administrator."""

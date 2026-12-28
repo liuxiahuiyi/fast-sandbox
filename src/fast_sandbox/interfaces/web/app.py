@@ -46,7 +46,7 @@ def build_app(
         # Every request needs a Bearer credential, which DNS rebinding cannot supply.
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
         # JSON escaping can grow content, so leave headroom above the file size limit.
-        max_request_body_size=services.upload_max_bytes * 2 + 1024 * 1024,
+        max_request_body_size=services.files.write_max_bytes * 2 + 1024 * 1024,
     )
 
     @contextlib.asynccontextmanager

@@ -49,6 +49,11 @@ For full isolation a container needs `--security-opt systempaths=unconfined` and
 the [folder API](API.md#folders) or the web UI. The shared directories must then be writable by
 the service user.
 
+Shared skills edited directly on the host are re-checked within 5 seconds.
+
+At most 4 `glob`/`grep` searches run at once (2 per tenant) and 2 folder uploads are unpacked at
+once; further requests wait.
+
 Treat an administrator's access token like a root password. Shared HOME entries are read by
 every user's commands, and a tool configuration placed there can decide what those commands
 run. Deleting a shared credential does not revoke it.

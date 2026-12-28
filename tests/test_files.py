@@ -62,7 +62,7 @@ def test_write_read_edit_delete(files: FileService) -> None:
     with pytest.raises(errors.EditAmbiguous):
         run(files.edit(ALICE, "/project/a.txt", "two", "2"))
     assert run(files.edit(ALICE, "/project/a.txt", "two", "2", replace_all=True))[0] == 2
-    assert run(files.glob(ALICE, "**/*.txt", "/project")) == ["/project/a.txt"]
+    assert run(files.glob(ALICE, "**/*.txt", "/project")).paths == ["/project/a.txt"]
     match = run(files.grep(ALICE, "one", "/project")).matches[0]
     assert (match.path, match.line) == ("/project/a.txt", 1)
     run(files.delete(ALICE, "/project"))

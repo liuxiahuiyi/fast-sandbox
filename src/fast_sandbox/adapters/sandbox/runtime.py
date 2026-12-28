@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -50,6 +51,7 @@ class Settings:
     cpu_percent: int = 100
     allow_degraded: frozenset[str] = frozenset()
     required_commands: tuple[str, ...] = ()
+    max_concurrency: int = 8
 
 
 class Unavailable:
@@ -71,7 +73,11 @@ class BwrapSandbox:
         net_prefix: list[str],
         state: Path,
         report: dict[str, str],
+        workers: int = 8,
     ) -> None:
+        # A command occupies its thread for as long as it runs. With the event loop's shared
+        # pool, a few long commands would stall every file operation.
+        self._pool = ThreadPoolExecutor(workers, thread_name_prefix="sandbox")
         self.profile = profile
         self.limiter = limiter
         self.net_prefix = net_prefix
@@ -98,8 +104,8 @@ class BwrapSandbox:
     async def run(self, mounts: Mounts, command: str, cwd: str, timeout: int) -> ExecResult:
         cancel = threading.Event()
         started = time.monotonic()
-        work = asyncio.ensure_future(
-            asyncio.to_thread(self._execute, mounts, command, cwd, timeout, cancel)
+        work = asyncio.get_running_loop().run_in_executor(
+            self._pool, self._execute, mounts, command, cwd, timeout, cancel
         )
         try:
             done = await asyncio.shield(work)
@@ -195,7 +201,9 @@ def create_sandbox(settings: Settings) -> BwrapSandbox | Unavailable:
             f"missing capabilities:\n{lines}\nTo run with weaker isolation set "
             f"[sandbox] allow_degraded = {sorted(missing)}"
         )
-    sandbox = BwrapSandbox(profile, limiter, net_prefix, state, report)
+    sandbox = BwrapSandbox(
+        profile, limiter, net_prefix, state, report, workers=settings.max_concurrency
+    )
     _check_commands(sandbox, state, settings.required_commands)
     return sandbox
 

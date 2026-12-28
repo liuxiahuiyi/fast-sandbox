@@ -88,7 +88,7 @@ class ExecutionService:
     async def _prepare_mounts(self, tenant: str) -> Mounts:
         view = await asyncio.to_thread(self._files.view, tenant)
         catalog = view.catalog
-        skill_names = sorted(await asyncio.to_thread(catalog.shared_skills))
+        skill_names = sorted(await asyncio.to_thread(catalog.shared_skills, fresh=True))
         entries = await asyncio.to_thread(catalog.shared_home)
         wanted: dict[Parts, str] = {(SKILLS, name): "dir" for name in skill_names}
         wanted |= {(*view.home, name): entry.kind for name, entry in entries.items()}

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import stat
+import tempfile
 import unicodedata
 import zipfile
 import zlib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import IO
 
@@ -18,10 +20,29 @@ _IGNORED = {".git", "__MACOSX", ".DS_Store"}
 Parts = tuple[str, ...]
 
 
+CHUNK = 64 * 1024
+MEMORY_BYTES = 8 * 1024 * 1024  # unpacked content beyond this goes to disk
+
+
 @dataclass(frozen=True)
 class Item:
-    data: bytes
+    store: IO[bytes]
+    offset: int
+    size: int
+    sha256: bytes
     executable: bool
+
+    def chunks(self) -> Iterator[bytes]:
+        done = 0
+        while done < self.size:
+            self.store.seek(self.offset + done)
+            data = self.store.read(min(CHUNK, self.size - done))
+            done += len(data)
+            yield data
+
+    def head(self, limit: int) -> bytes:
+        self.store.seek(self.offset)
+        return self.store.read(min(limit, self.size))
 
 
 @dataclass(frozen=True)
@@ -30,17 +51,21 @@ class Archive:
     is_file: bool
     files: dict[Parts, Item]  # relative to the folder; the empty path for a single file
     folders: set[Parts]
+    store: IO[bytes]
 
     @property
     def size(self) -> int:
-        return sum(len(item.data) for item in self.files.values())
+        return sum(item.size for item in self.files.values())
 
     def digest(self) -> str:
         digest = hashlib.sha256(self.name.encode())
         for parts in sorted(self.files):
             digest.update(b"\0" + "/".join(parts).encode())
-            digest.update(hashlib.sha256(self.files[parts].data).digest())
+            digest.update(self.files[parts].sha256)
         return digest.hexdigest()
+
+    def close(self) -> None:
+        self.store.close()
 
 
 def _open(source: IO[bytes]) -> zipfile.ZipFile:
@@ -52,7 +77,19 @@ def _open(source: IO[bytes]) -> zipfile.ZipFile:
 
 
 def read_zip(source: IO[bytes], max_bytes: int) -> Archive:
-    """Sizes recorded in the archive are not trusted: what is inflated is counted."""
+    """Sizes recorded in the archive are not trusted: what is inflated is counted.
+
+    The caller closes the result.
+    """
+    store = tempfile.SpooledTemporaryFile(max_size=MEMORY_BYTES)  # noqa: SIM115 - returned open
+    try:
+        return _read(source, max_bytes, store)
+    except BaseException:
+        store.close()
+        raise
+
+
+def _read(source: IO[bytes], max_bytes: int, store: IO[bytes]) -> Archive:
     files: dict[Parts, Item] = {}
     folders: set[Parts] = set()
     total = 0
@@ -75,12 +112,17 @@ def read_zip(source: IO[bytes], max_bytes: int) -> Archive:
                     continue
                 if parts in files:
                     raise InvalidArgument("the archive contains a name twice")
+                offset, digest = total, hashlib.sha256()
                 with archive.open(info) as handle:
-                    data = handle.read(max_bytes - total + 1)
-                total += len(data)
-                if total > max_bytes:
-                    raise TooLarge(f"the unpacked content is larger than {max_bytes} bytes")
-                files[parts] = Item(data, bool(mode & 0o111))
+                    while data := handle.read(CHUNK):
+                        total += len(data)
+                        if total > max_bytes:
+                            raise TooLarge(f"the unpacked content is larger than {max_bytes} bytes")
+                        digest.update(data)
+                        store.write(data)
+                files[parts] = Item(
+                    store, offset, total - offset, digest.digest(), bool(mode & 0o111)
+                )
     except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, EOFError):
         raise InvalidArgument("not a readable zip archive") from None
     if folders & files.keys():
@@ -94,4 +136,5 @@ def read_zip(source: IO[bytes], max_bytes: int) -> Archive:
         is_file=(name,) in files,
         files={parts[1:]: item for parts, item in files.items()},
         folders={parts[1:] for parts in folders if len(parts) > 1},
+        store=store,
     )

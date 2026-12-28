@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import time
 from dataclasses import dataclass
 
 import yaml
@@ -65,25 +67,59 @@ class SharedEntry:
     kind: str  # "dir" | "file"
 
 
+# How long a shared skill is trusted before its files are looked at again.
+RECHECK_SECONDS = 5.0
+
+
+@dataclass(frozen=True)
+class _Checked:
+    stamp: tuple[float, int]  # of the skill directory itself
+    signature: int  # of everything inside it
+    usable: bool
+    at: float
+
+
 class Catalog:
-    """The shared content that shadows same-named tenant content. Rescanned on every call."""
+    """The shared content that shadows same-named tenant content.
+
+    Names are listed on every call, so added and removed skills are seen at once. Validating a
+    skill reads its files, so the result is kept until something in the skill changes.
+    """
 
     def __init__(self, skills: FileTree | None, homes: tuple[FileTree, ...]) -> None:
         self.skills_tree = skills
         self.home_trees = homes
+        self._checked: dict[str, _Checked] = {}
 
-    def shared_skills(self) -> set[str]:
+    def invalidate(self) -> None:
+        """Forget all results; called after shared content is changed through the server."""
+        self._checked = {}
+
+    def shared_skills(self, *, fresh: bool = False) -> set[str]:
+        """``fresh`` looks at the files now instead of trusting a recent check."""
         if self.skills_tree is None:
             return set()
-        found = set()
+        checked: dict[str, _Checked] = {}
         for entry in self.skills_tree.listdir(()):
             if entry.kind != "dir" or entry.name.startswith(TEMP_PREFIX):
                 continue
-            if problem := check_skill(self.skills_tree, (entry.name,)):
-                log.warning("shared skill %r is skipped: %s", entry.name, problem)
-            else:
-                found.add(entry.name)
-        return found
+            with contextlib.suppress(SandboxError):  # removed while being looked at
+                stamp = (entry.mtime, entry.size)
+                checked[entry.name] = self._check(self.skills_tree, entry.name, stamp, fresh)
+        self._checked = checked
+        return {name for name, result in checked.items() if result.usable}
+
+    def _check(self, tree: FileTree, name: str, stamp: tuple[float, int], fresh: bool) -> _Checked:
+        known = self._checked.get(name)
+        now = time.monotonic()
+        if known and known.stamp == stamp and not fresh and now - known.at < RECHECK_SECONDS:
+            return known
+        signature = tree.signature((name,))
+        if known and known.signature == signature:
+            return _Checked(stamp, signature, known.usable, now)
+        if problem := check_skill(tree, (name,)):
+            log.warning("shared skill %r is skipped: %s", name, problem)
+        return _Checked(stamp, signature, not problem, now)
 
     def shared_home(self) -> dict[str, SharedEntry]:
         found: dict[str, SharedEntry] = {}

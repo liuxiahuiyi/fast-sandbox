@@ -41,6 +41,26 @@ def _principal(ctx: Context[Any, Any]) -> Principal:
     return who
 
 
+# Bounds what one read puts into the model's context.
+MAX_LINE_CHARS = 2000
+MAX_OUTPUT_CHARS = 100_000
+
+
+def _numbered(lines: list[str], first: int) -> str:
+    output: list[str] = []
+    size = 0
+    for number, line in enumerate(lines, first):
+        if len(line) > MAX_LINE_CHARS:
+            line = f"{line[:MAX_LINE_CHARS]} [line truncated, {len(line)} characters]"
+        row = f"{number:6}\t{line}"
+        size += len(row) + 1
+        if size > MAX_OUTPUT_CHARS:
+            output.append(f"(output truncated; continue with offset={number - 1})")
+            break
+        output.append(row)
+    return "\n".join(output)
+
+
 def _dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
@@ -100,8 +120,7 @@ def build_mcp(services: Services) -> MCPServer[Any]:
                 return f"Binary file, {page.size} bytes. Use execute to inspect it."
             if not page.total_lines:
                 return "The file exists but is empty."
-            numbered = enumerate(page.text.split("\n"), page.first_line)
-            return "\n".join(f"{number:6}\t{line}" for number, line in numbered)
+            return _numbered(page.text.split("\n"), page.first_line)
 
     @server.tool(
         annotations=_WRITE,
@@ -162,7 +181,8 @@ def build_mcp(services: Services) -> MCPServer[Any]:
     )
     async def glob(pattern: str, ctx: Context[Any, Any], path: str | None = None) -> str:
         async with call(ctx, "glob", {"pattern": pattern, "path": path}) as (who, _):
-            return _dump(await files.glob(who, pattern, path))
+            result = await files.glob(who, pattern, path)
+            return _dump(result.paths) + ("\n(results truncated)" if result.truncated else "")
 
     @server.tool(
         annotations=_READ,

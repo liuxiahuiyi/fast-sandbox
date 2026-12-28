@@ -94,7 +94,7 @@ def test_empty_binary_and_unicode_files(files: FileService) -> None:
     with pytest.raises(errors.InvalidArgument):
         run(files.edit(ALICE, "/blob", "a", "c"))
     run(files.write(ALICE, "/目录/文件 名.txt", ["内容".encode()]))
-    assert run(files.glob(ALICE, "**/*.txt", "/目录")) == ["/目录/文件 名.txt"]
+    assert run(files.glob(ALICE, "**/*.txt", "/目录")).paths == ["/目录/文件 名.txt"]
 
 
 def test_grep_options_and_truncation(files: FileService, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -409,7 +409,7 @@ def test_names_that_are_not_utf8_can_be_listed(
 
     monkeypatch.setattr(LocalTree, "listdir", listdir)
     names = [item.path for item in run(files.ls(ALICE, "/d"))]
-    found = run(files.glob(ALICE, "bad*", "/d"))
+    found = run(files.glob(ALICE, "bad*", "/d")).paths
     assert "/d/bad\ufffd" in names and found == ["/d/bad\ufffd"]
     json.dumps(names, ensure_ascii=False).encode()
 

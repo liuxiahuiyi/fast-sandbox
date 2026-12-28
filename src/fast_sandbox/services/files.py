@@ -8,7 +8,6 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from itertools import islice
 from typing import BinaryIO, TypeVar
 
 from fast_sandbox.core import skills as skill_rules
@@ -34,6 +33,10 @@ T = TypeVar("T")
 MAX_GLOB_RESULTS = 5000
 MAX_GREP_MATCHES = 1000
 GREP_SECONDS = 10.0
+GLOB_SECONDS = 10.0
+# Searches walk whole trees in the shared thread pool; these keep them from filling it.
+MAX_SEARCHES = 4
+MAX_SEARCHES_PER_TENANT = 2
 MAX_LINE_CHARS = 2000
 
 
@@ -61,6 +64,12 @@ class Match:
 
 
 @dataclass(frozen=True)
+class GlobResult:
+    paths: list[str]
+    truncated: bool
+
+
+@dataclass(frozen=True)
 class GrepResult:
     matches: list[Match]
     truncated: bool
@@ -85,6 +94,10 @@ class FileService:
         self._storage_max = storage_max_bytes
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._usage: dict[str, tuple[float, int]] = {}
+        self._searches = asyncio.Semaphore(MAX_SEARCHES)
+        self._tenant_searches: defaultdict[str, asyncio.Semaphore] = defaultdict(
+            lambda: asyncio.Semaphore(MAX_SEARCHES_PER_TENANT)
+        )
 
     @property
     def home(self) -> str:
@@ -109,6 +122,11 @@ class FileService:
     async def _read(self, who: Principal, work: Callable[[TenantView], T]) -> T:
         who.require(SCOPE_READ)
         return await asyncio.to_thread(lambda: work(self.view(who.tenant)))
+
+    async def _search(self, who: Principal, work: Callable[[TenantView], T]) -> T:
+        who.require(SCOPE_READ)
+        async with self._tenant_searches[who.tenant], self._searches:
+            return await self._read(who, work)
 
     async def _write(self, who: Principal, work: Callable[[TenantView], T]) -> T:
         who.require(SCOPE_WRITE)
@@ -165,18 +183,24 @@ class FileService:
 
         return await self._read(who, work)
 
-    async def glob(self, who: Principal, pattern: str, path: str | None = None) -> list[str]:
+    async def glob(self, who: Principal, pattern: str, path: str | None = None) -> GlobResult:
         base = () if pattern.startswith("/") else split(path or "/")
         matcher = Glob(pattern.lstrip("/"))
 
-        def work(view: TenantView) -> list[str]:
+        def work(view: TenantView) -> GlobResult:
             _require_dir(view, base)
-            found = (
-                printable(join(p)) for p, _ in view.walk(base) if matcher.matches(p[len(base) :])
-            )
-            return sorted(islice(found, MAX_GLOB_RESULTS))
+            deadline = time.monotonic() + GLOB_SECONDS
+            found: list[str] = []
+            truncated = False
+            for parts, _ in view.walk(base):
+                if time.monotonic() > deadline or len(found) >= MAX_GLOB_RESULTS:
+                    truncated = True
+                    break
+                if matcher.matches(parts[len(base) :]):
+                    found.append(printable(join(parts)))
+            return GlobResult(sorted(found), truncated)
 
-        return await self._read(who, work)
+        return await self._search(who, work)
 
     async def grep(
         self,
@@ -225,7 +249,7 @@ class FileService:
                             return GrepResult(matches, True)
             return GrepResult(matches, False)
 
-        return await self._read(who, work)
+        return await self._search(who, work)
 
     # -- writing ---------------------------------------------------------------
 
@@ -304,7 +328,7 @@ class FileService:
         def work(view: TenantView) -> dict[str, str]:
             problems = {}
             for entry in view.own.listdir((SKILLS,)):
-                if entry.name in view.catalog.shared_skills() or entry.kind != "dir":
+                if entry.name in view.shared_skill_names or entry.kind != "dir":
                     continue
                 if problem := check_skill(view.own, (SKILLS, entry.name)):
                     problems[entry.name] = problem

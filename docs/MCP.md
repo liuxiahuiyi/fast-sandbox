@@ -81,11 +81,11 @@ System directories are visible inside `execute` only.
 | Tool | Arguments (default) | Result |
 |---|---|---|
 | `ls` | `path` | JSON array of `{path, type, size, modified_at, read_only}`. Directory paths end with `/`. |
-| `read_file` | `file_path`, `offset` (0), `limit` (1000) | Lines with line numbers. Binary and empty files return a short notice. |
-| `write_file` | `file_path`, `content` | Creates or overwrites; creates missing parent directories. |
+| `read_file` | `file_path`, `offset` (0), `limit` (1000) | Lines with line numbers. Binary and empty files return a short notice. Lines over 2000 characters and output over 100,000 characters are truncated, with a note. |
+| `write_file` | `file_path`, `content` | Creates or overwrites; creates missing parent directories. At most `limits.read_mb`. |
 | `edit_file` | `file_path`, `old_string`, `new_string`, `replace_all` (false) | Exact replacement. `old_string` must be unique unless `replace_all`. |
 | `delete` | `file_path` | Deletes a file, or a directory with its contents. |
-| `glob` | `pattern`, `path` (`/`) | JSON array of paths. `*` stays in one directory, `**` spans them, `{a,b}` works. At most 5000. |
+| `glob` | `pattern`, `path` (`/`) | JSON array of paths. `*` stays in one directory, `**` spans them, `{a,b}` works. At most 5000 results, 10 seconds. |
 | `grep` | `pattern`, `path`, `glob`, `output_mode` (`files_with_matches`), `ignore_case` (false) | Literal string search. `output_mode`: `files_with_matches`, `content`, `count`. At most 1000 matches, 10 seconds. |
 | `execute` | `command`, `timeout` (server setting, max 600), `cwd` (`/`) | `{exit_code, stdout, stderr, truncated, timed_out, duration_ms}` |
 

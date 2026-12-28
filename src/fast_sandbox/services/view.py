@@ -40,6 +40,10 @@ class TenantView:
             has_shared=shared is not None,
         )
 
+    @property
+    def shared_skill_names(self) -> set[str]:
+        return self._shared_skills
+
     def location(self, target: Target) -> Location:
         """The tree that holds a target the rules have approved."""
         tree = {

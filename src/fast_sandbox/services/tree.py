@@ -29,6 +29,8 @@ from fast_sandbox.services.files import FileService
 from fast_sandbox.services.skills import validate_skill_md
 from fast_sandbox.services.view import TenantView
 
+MAX_UNPACKING = 2  # uploads unpacked at the same time, across all tenants
+
 
 @dataclass(frozen=True)
 class Uploaded:
@@ -43,13 +45,17 @@ class TreeService:
         self._files = files
         self.max_bytes = max_bytes
         self._shared_lock = asyncio.Lock()
+        self._unpacking = asyncio.Semaphore(MAX_UNPACKING)
 
     async def upload(self, who: Principal, scope: str, path: str, source: IO[bytes]) -> Uploaded:
         who.require(SCOPE_WRITE)
         parent = split(path)
 
         def work() -> Uploaded:
-            archive = read_zip(source, self.max_bytes)
+            with contextlib.closing(read_zip(source, self.max_bytes)) as archive:
+                return store(archive)
+
+        def store(archive: Archive) -> Uploaded:
             view = self._files.view(who.tenant)
             rule = view.rules.check_upload(
                 scope, parent, archive.name, is_file=archive.is_file, admin=who.admin
@@ -67,11 +73,13 @@ class TreeService:
                 self._files.require_room(who.tenant, view.own, archive.size - replaced)
             self._store(tree, rule, archive)
             self._files.invalidate_usage(who.tenant)
+            if scope == "shared":
+                view.catalog.invalidate()
             final = join((*parent, archive.name))
             return Uploaded(final, len(archive.files), archive.size, archive.digest())
 
         lock = self._files.lock(who.tenant) if scope == "personal" else self._shared_lock
-        async with lock:
+        async with lock, self._unpacking:
             return await asyncio.to_thread(_writable, work)
 
     async def remove(self, who: Principal, path: str) -> str:
@@ -84,6 +92,8 @@ class TreeService:
             target = view.rules.check_remove(parts, admin=who.admin)
             view.location(target).tree.remove(target.parts, recursive=True)
             self._files.invalidate_usage(who.tenant)
+            if target.read_only:
+                view.catalog.invalidate()
             return "shared" if target.read_only else "personal"
 
         async with self._files.lock(who.tenant), self._shared_lock:
@@ -103,7 +113,7 @@ class TreeService:
         skill_md = archive.files.get((skill_rules.SKILL_FILE,))
         if skill_md is None:
             raise SkillInvalid("SKILL.md is missing at the top of the folder")
-        validate_skill_md(rule.skill, skill_md.data)
+        validate_skill_md(rule.skill, skill_md.head(skill_rules.MAX_SKILL_MD_BYTES + 1))
         for parts in (*archive.files, *archive.folders):
             if parts == (skill_rules.SKILL_FILE,):
                 continue
@@ -131,16 +141,13 @@ class TreeService:
 
         def write(parts: Parts, relative: Parts) -> None:
             item = archive.files[relative]
-            in_scripts = rule.scripts_depth is not None and (
-                rule.target.parts[-1] == "scripts" or relative[:1] == ("scripts",)
-            )
             tree.write(
                 parts,
-                [item.data],
+                item.chunks(),
                 overwrite=True,
-                executable=item.executable or in_scripts,
+                executable=item.executable or rule.is_script(relative),
                 private=private,
-                max_bytes=len(item.data),
+                max_bytes=item.size,
             )
 
         if archive.is_file:

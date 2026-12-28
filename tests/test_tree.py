@@ -361,3 +361,22 @@ def test_stale_staging_folders_are_removed(tmp_path: Path) -> None:
     fresh.mkdir()
     remove_stale_uploads(config)
     assert not any(f.exists() for f in stale) and fresh.exists()
+
+
+@pytest.mark.parametrize(
+    ("destination", "content", "script"),
+    [
+        ("/skills", skill("s", **{"scripts/a/b/x.sh": "x"}), "s/scripts/a/b/x.sh"),
+        ("/skills/s", {"scripts/x.sh": "x"}, "s/scripts/x.sh"),
+        ("/skills/s/scripts", {"a/x.sh": "x"}, "s/scripts/a/x.sh"),
+        ("/skills/s/scripts/a", {"b/x.sh": "x"}, "s/scripts/a/b/x.sh"),
+    ],
+)
+def test_scripts_are_executable_wherever_they_are_uploaded(
+    server: Server, destination: str, content: dict[str, str], script: str
+) -> None:
+    admin = Api(server, "root")
+    assert admin.upload("/skills", pack(skill("s")), "shared").status_code == 201
+    assert admin.upload(destination, pack(content), "shared").status_code == 201
+    assert os.access(server.base / "shared-skills" / script, os.X_OK)
+    assert "s" in Api(server).names("/skills")  # still a valid skill for everyone
