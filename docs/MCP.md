@@ -8,19 +8,32 @@
 - The user comes from the credential. No tool takes a user or tenant argument.
 - A development server with `auth.disabled = true` needs no header.
 
-Claude Code:
+### Client setup
+
+The web UI shows these with your address and token filled in right after you create a token.
+Replace `https://sandbox.example.com/mcp` and `fsb_...` below. Files that contain the token are
+secrets: keep them in your user directory, not in a repository.
+
+**Claude Code**
 
 ```sh
 claude mcp add --transport http sandbox https://sandbox.example.com/mcp \
     --header "Authorization: Bearer fsb_..."
 ```
 
-OpenCode (the header is written `KEY=VALUE`, with `=`):
+**Codex**, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.sandbox]
+url = "https://sandbox.example.com/mcp"
+http_headers = { Authorization = "Bearer fsb_..." }
+```
+
+**OpenCode** (the header is written `KEY=VALUE`, with `=`):
 
 ```sh
 opencode mcp add sandbox --url https://sandbox.example.com/mcp \
     --header "Authorization=Bearer fsb_..."
-opencode mcp list
 ```
 
 Or in `~/.config/opencode/opencode.json`:
@@ -38,7 +51,15 @@ Or in `~/.config/opencode/opencode.json`:
 }
 ```
 
-The OpenCode form is for version 1.x; later versions may use a different configuration layout.
+The OpenCode forms are for version 1.x; later versions may use a different configuration layout.
+
+**Trae CLI**
+
+```sh
+trae-cli mcp add-json sandbox '{"type":"http","url":"https://sandbox.example.com/mcp","headers":{"Authorization":"Bearer fsb_..."}}'
+```
+
+### Platform tokens
 
 A platform JWT needs `iss` = `auth.platform_issuer`, `aud` = `<public_url>/mcp`, `sub` = the
 user name, `exp` at most 5 minutes ahead, `scope`, and an RS256 or ES256 signature. An
@@ -48,7 +69,7 @@ optional `act` names the calling agent.
 
 The server instructions and every tool description ask the agent to use these tools instead of
 its built-in ones. This is a request to the model, not a guarantee. To make sure the sandbox is
-used, disable the built-in tools. In Claude Code, add to the project's `.claude/settings.json`:
+used, disable the built-in tools of your client. In Claude Code, add to the project's `.claude/settings.json`:
 
 ```json
 {"permissions": {"deny": ["Bash", "Read", "Write", "Edit", "Glob", "Grep"]}}

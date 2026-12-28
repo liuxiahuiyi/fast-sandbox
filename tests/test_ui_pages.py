@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sqlite3
+import tomllib
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -311,6 +313,36 @@ def test_administrator_uploads_and_deletes_shared_content(start: Start, tmp_path
 # -- access tokens --------------------------------------------------------------
 
 
+def check_client_setups(page: Page, url: str, secret: str) -> None:
+    """Every tool gets the address and the token in its own format."""
+    bearer = {"Authorization": f"Bearer {secret}"}
+    header = f'--header "Authorization: Bearer {secret}"'
+    shown = page.locator("#token-command")
+
+    def choose(name: str) -> str:
+        tab = page.locator("#token-clients button").get_by_text(name, exact=True)
+        tab.click()
+        expect(tab).to_have_class(re.compile("--active"))
+        expect(page.locator("#token-clients .ov-tabs__item--active")).to_have_count(1)
+        return shown.inner_text()
+
+    expect(shown).to_have_text(f"claude mcp add --transport http sandbox {url} {header}")
+    assert choose("OpenCode") == (
+        f'opencode mcp add sandbox --url {url} --header "Authorization=Bearer {secret}"'
+    )
+    assert tomllib.loads(choose("Codex")) == {
+        "mcp_servers": {"sandbox": {"url": url, "http_headers": bearer}}
+    }
+    command, _, quoted = choose("Trae CLI").partition(" '")
+    assert command == "trae-cli mcp add-json sandbox"
+    assert json.loads(quoted.removesuffix("'")) == {"type": "http", "url": url, "headers": bearer}
+    expect(page.locator("#token-hint")).to_contain_text("在终端运行")
+    expect(page.locator("#token-clients button")).to_have_text(
+        ["Claude Code", "Codex", "OpenCode", "Trae CLI"]
+    )
+    expect(page.locator("#tokens")).to_be_visible()  # these tabs do not switch the page view
+
+
 def test_create_list_and_revoke_a_token(start: Start) -> None:
     ui, server = start()
     ready(ui)
@@ -324,13 +356,7 @@ def test_create_list_and_revoke_a_token(start: Start) -> None:
     expect(page.locator("#token-value")).to_contain_text("fsb_")
     secret = page.locator("#token-value").inner_text()
     assert secret.startswith("fsb_")
-    mcp = f"{server.url}/mcp"
-    expect(page.locator("#token-command")).to_have_text(
-        f'claude mcp add --transport http sandbox {mcp} --header "Authorization: Bearer {secret}"'
-    )
-    expect(page.locator("#token-command-opencode")).to_have_text(
-        f'opencode mcp add sandbox --url {mcp} --header "Authorization=Bearer {secret}"'
-    )
+    check_client_setups(page, f"{server.url}/mcp", secret)
     row = page.locator("#token-list tr", has_text="laptop")
     expect(row).to_contain_text("execute, files.read")
 

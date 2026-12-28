@@ -35,6 +35,9 @@ claude mcp add --transport http sandbox http://127.0.0.1:8443/mcp \
     --header "Authorization: Bearer fsb_..."
 ```
 
+Setup for Codex, OpenCode and Trae CLI is in
+[MCP interface](docs/MCP.md#client-setup); the web UI shows it with your token filled in.
+
 ## Documentation
 
 - [MCP interface](docs/MCP.md) and [HTTP API](docs/API.md)

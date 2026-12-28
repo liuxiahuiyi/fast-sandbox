@@ -300,6 +300,37 @@ async function uploadFolder(files) {
   notify("上传完成");
 }
 
+// How each tool is told about this server. The formats differ, so copy them exactly (docs/MCP.md).
+function clientSetups(url, secret) {
+  const headers = { Authorization: "Bearer " + secret };
+  const header = `--header "Authorization: Bearer ${secret}"`;
+  return [
+    ["Claude Code", "在终端运行：",
+      `claude mcp add --transport http sandbox ${url} ${header}`],
+    ["Codex", "添加到 ~/.codex/config.toml：",
+      `[mcp_servers.sandbox]\nurl = "${url}"\nhttp_headers = { Authorization = "Bearer ${secret}" }`],
+    ["OpenCode", "在终端运行（适用于 1.x 版本）：",
+      `opencode mcp add sandbox --url ${url} --header "Authorization=Bearer ${secret}"`],
+    ["Trae CLI", "在终端运行：",
+      `trae-cli mcp add-json sandbox '${JSON.stringify({ type: "http", url, headers })}'`],
+  ];
+}
+
+function showSetups(setups) {
+  const tabs = setups.map(([name, hint, snippet]) => {
+    const tab = el("button", "ov-tabs__item", name);
+    tab.type = "button";
+    tab.addEventListener("click", () => {
+      for (const other of tabs) other.classList.toggle("ov-tabs__item--active", other === tab);
+      $("token-hint").textContent = hint;
+      $("token-command").textContent = snippet;
+    });
+    return tab;
+  });
+  $("token-clients").replaceChildren(...tabs);
+  tabs[0].click();
+}
+
 async function loadTokens() {
   const { tokens } = await api("tokens");
   const body = $("token-list");
@@ -325,7 +356,7 @@ async function loadTokens() {
 }
 
 function showView(view) {
-  for (const tab of document.querySelectorAll(".ov-tabs__item")) {
+  for (const tab of document.querySelectorAll(".ov-header .ov-tabs__item")) {
     tab.classList.toggle("ov-tabs__item--active", tab.dataset.view === view);
   }
   $("files").hidden = view !== "files";
@@ -338,7 +369,7 @@ function showLogin() {
   $("login").hidden = false;
 }
 
-for (const tab of document.querySelectorAll(".ov-tabs__item")) {
+for (const tab of document.querySelectorAll(".ov-header .ov-tabs__item")) {
   tab.addEventListener("click", () => { if (state.me) showView(tab.dataset.view); });
 }
 $("refresh").addEventListener("click", () => run(() => openDirectory(state.path)));
@@ -387,10 +418,7 @@ $("token-form").addEventListener("submit", (event) => {
       name: form.get("name"), scopes: form.getAll("scope"), expires_days: Number(form.get("days")),
     } });
     $("token-value").textContent = token.secret;
-    $("token-command").textContent =
-      `claude mcp add --transport http sandbox ${state.me.mcp_url} --header "Authorization: Bearer ${token.secret}"`;
-    $("token-command-opencode").textContent =
-      `opencode mcp add sandbox --url ${state.me.mcp_url} --header "Authorization=Bearer ${token.secret}"`;
+    showSetups(clientSetups(state.me.mcp_url, token.secret));
     $("token-secret").hidden = false;
     await loadTokens();
   });
