@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import stat
 import tempfile
 import unicodedata
@@ -16,6 +17,10 @@ from fast_sandbox.core.errors import InvalidArgument, PathEscape, TooLarge
 from fast_sandbox.core.paths import split
 
 MAX_ENTRIES = 2000
+# Ignored entries (.git and the like) do not count as entries but are listed in the directory.
+MAX_DIRECTORY_BYTES = 2 * 1024 * 1024
+# What may be read besides the directory: the search for its end record (a comment of 64 KiB).
+END_RECORD_BYTES = 128 * 1024
 _IGNORED = {".git", "__MACOSX", ".DS_Store"}
 Parts = tuple[str, ...]
 
@@ -68,12 +73,52 @@ class Archive:
         self.store.close()
 
 
+class _Budget(io.RawIOBase):
+    """A file that refuses to be read beyond ``remaining`` bytes until the budget is lifted.
+
+    ``ZipFile`` builds an object for every listed entry before any can be counted. Limiting what
+    it may read while it opens an archive bounds the list, whatever the archive claims.
+    """
+
+    def __init__(self, source: IO[bytes], limit: int) -> None:
+        self._source = source
+        self.remaining: int | None = limit
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self._source.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._source.tell()
+
+    def read(self, size: int = -1) -> bytes:
+        if self.remaining is None:
+            return self._source.read(size)
+        wanted = self.remaining + 1 if size < 0 else min(size, self.remaining + 1)
+        data = self._source.read(wanted)
+        if len(data) > self.remaining:
+            raise TooLarge("the archive lists too many entries")
+        self.remaining -= len(data)
+        return data
+
+
 def _open(source: IO[bytes]) -> zipfile.ZipFile:
-    try:  # names without the UTF-8 flag are usually UTF-8 anyway (macOS, Linux zip)
-        return zipfile.ZipFile(source, metadata_encoding="utf-8")
-    except UnicodeDecodeError:
+    def opened(**options: str) -> zipfile.ZipFile:
         source.seek(0)
-        return zipfile.ZipFile(source)
+        budget = _Budget(source, MAX_DIRECTORY_BYTES + END_RECORD_BYTES)
+        archive: zipfile.ZipFile = zipfile.ZipFile(budget, **options)  # type: ignore[call-overload]
+        budget.remaining = None  # the entries themselves are limited by their unpacked size
+        return archive
+
+    try:  # names without the UTF-8 flag are usually UTF-8 anyway (macOS, Linux zip)
+        return opened(metadata_encoding="utf-8")
+    except UnicodeDecodeError:
+        return opened()
 
 
 def read_zip(source: IO[bytes], max_bytes: int) -> Archive:

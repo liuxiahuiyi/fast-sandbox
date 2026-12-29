@@ -465,3 +465,62 @@ def test_token_that_never_expires(start: Start) -> None:
     expect(page.locator("#token-list tr", has_text="forever")).to_contain_text("永不过期")
     page.uncheck("#token-forever")
     expect(page.locator("#token-days")).to_be_enabled()
+
+
+# -- responses that arrive out of order -----------------------------------------
+
+
+def hold(ui: Ui, pattern: str) -> list[Any]:
+    """Keep requests matching ``pattern`` unanswered until ``release``."""
+    held: list[Any] = []
+    ui.page.route(re.compile(pattern), held.append)
+    return held
+
+
+def release(ui: Ui, held: list[Any]) -> None:
+    with ui.page.expect_response(lambda r: r.url == held[0].request.url):
+        held[0].continue_()
+    ui.page.wait_for_timeout(300)
+
+
+def test_a_slow_folder_does_not_replace_a_newer_one(start: Start) -> None:
+    ui = ready(start()[0])
+    write(ui.root / "slow" / "s.txt", "s")
+    write(ui.root / "fast" / "f.txt", "f")
+    ui.page.locator("#refresh").click()
+    held = hold(ui, r"api/v1/list\?path=%2Fslow$")
+    ui.row("slow").locator("td button").first.click()
+    ui.row("fast").locator("td button").first.click()
+    expect(ui.row("f.txt")).to_be_visible()
+    release(ui, held)
+    expect(ui.row("f.txt")).to_be_visible()
+    expect(ui.page.locator("#breadcrumb")).to_contain_text("fast")
+    expect(ui.row("s.txt")).to_have_count(0)
+
+
+def test_a_slow_preview_does_not_mix_into_a_newer_one(start: Start) -> None:
+    ui = ready(start()[0])
+    ui.file("slow.txt", b"SLOW")
+    ui.file("fast.txt", b"FAST")
+    held = hold(ui, r"api/v1/read\?path=%2Fslow")
+    ui.row("slow.txt").locator("td button").first.click()
+    ui.open("fast.txt")
+    body = ui.page.locator("#preview-body")
+    expect(body).to_contain_text("FAST")
+    release(ui, held)
+    expect(body).not_to_contain_text("SLOW")
+    expect(ui.page.locator("#preview-name")).to_have_text("/fast.txt")
+
+
+def test_a_slow_editor_is_not_opened_over_another_file(start: Start) -> None:
+    ui = ready(start()[0])
+    ui.file("slow.txt", b"SLOW")
+    ui.file("fast.txt", b"FAST")
+    ui.open("slow.txt")
+    held = hold(ui, r"api/v1/content\?path=%2Fslow")
+    ui.page.locator("#preview-edit").click()
+    ui.open("fast.txt")
+    release(ui, held)
+    expect(ui.page.locator("#preview-body textarea")).to_have_count(0)
+    expect(ui.page.locator("#preview-body")).to_contain_text("FAST")
+    expect(ui.page.locator("#preview-save")).to_be_hidden()

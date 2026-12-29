@@ -21,7 +21,8 @@ def validate_skill_md(name: str, content: bytes) -> None:
     head, body = rules.split_frontmatter(content)
     try:
         fields = yaml.safe_load(head)
-    except yaml.YAMLError:
+    # PyYAML also raises ValueError (impossible dates), RecursionError (deep nesting) and others.
+    except Exception:
         raise SkillInvalid("SKILL.md frontmatter is not valid YAML") from None
     rules.check_fields(name, fields, body)
 

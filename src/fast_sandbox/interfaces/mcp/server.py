@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
+import anyio
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 
 from fast_sandbox import __version__
-from fast_sandbox.core.errors import SandboxError
+from fast_sandbox.core.errors import ExecFailed, SandboxError
 from fast_sandbox.core.identity import Principal
 from fast_sandbox.interfaces.context import Services
 from fast_sandbox.ports.sandbox import ExecResult
@@ -59,6 +61,30 @@ def _numbered(lines: list[str], first: int) -> str:
             break
         output.append(row)
     return "\n".join(output)
+
+
+# How often a running command checks that its client is still there.
+DISCONNECT_POLL_SECONDS = 0.5
+
+
+async def _while_connected[T](ctx: Context[Any, Any], work: Coroutine[Any, Any, T]) -> T:
+    """Await ``work``, cancelling it if the HTTP client goes away.
+
+    Otherwise an abandoned command keeps running, and keeps its concurrency slot, until its
+    timeout. The transport does not do this for JSON responses.
+    """
+    request = ctx.request_context.request
+    task = asyncio.create_task(work)
+    try:
+        while not (await asyncio.wait({task}, timeout=DISCONNECT_POLL_SECONDS))[0]:
+            if request is not None and await request.is_disconnected():
+                raise ExecFailed("the client disconnected")
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            with anyio.CancelScope(shield=True):  # until the process is gone
+                await asyncio.wait({task})
 
 
 def _dump(value: Any) -> str:
@@ -224,7 +250,8 @@ def build_mcp(services: Services) -> MCPServer[Any]:
         command: str, ctx: Context[Any, Any], timeout: int | None = None, cwd: str = "/"
     ) -> ExecResult:
         async with call(ctx, "execute", {"command": command, "cwd": cwd}) as (who, record):
-            result = await services.execution.execute(who, command, timeout, cwd)
+            running = services.execution.execute(who, command, timeout, cwd)
+            result = await _while_connected(ctx, running)
             record.update(exit_code=result.exit_code, timed_out=result.timed_out)
             return result
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -11,28 +12,47 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-_SECRETS = re.compile(
-    r"""(?ix)
-    (authorization\s*:\s*(?:bearer\s+|basic\s+|token\s+)?
-     | --?(?:password|passwd|token|secret|api-?key)(?:\s+|=)
-     | \b\w*(?:password|passwd|token|secret|api_?key)\w*\s*=\s*)
-    ("[^"]*"|'[^']*'|[^\s"']+)
-    """
+# Arguments are cut before they are searched or written: a request body can be many megabytes,
+# and the log must not be rotated away by a few large calls.
+MAX_VALUE_CHARS = 4096
+MAX_ITEMS = 100
+_MARGIN = 256  # searched beyond the cut, so a secret lying across it is still recognised
+
+# A value is quoted (the closing quote may have been cut off) or runs to the next space.
+_VALUE = r"""("[^"]*"?|'[^']*'?|[^\s"']+)"""
+_FLAGS = re.compile(
+    r"(?i)(authorization\s*:\s*(?:bearer\s+|basic\s+|token\s+)?"
+    r"|--?(?:password|passwd|token|secret|api-?key)(?:\s+|=))" + _VALUE
 )
+# Matches any assignment, once per word; the name is checked afterwards. Searching for the
+# keyword inside the pattern would backtrack over the word for every occurrence.
+_ASSIGNMENT = re.compile(r"\b(\w+)(\s*=\s*)" + _VALUE)
+_SECRET_NAME = re.compile(r"(?i)password|passwd|token|secret|api_?key")
 _TOKENS = re.compile(r"\bfsb_[A-Za-z0-9_-]{16,}")
 
 
+def _assignment(found: re.Match[str]) -> str:
+    name, equals, value = found.groups()
+    return f"{name}{equals}***" if _SECRET_NAME.search(name) else f"{name}{equals}{value}"
+
+
 def redact(text: str) -> str:
-    return _TOKENS.sub("fsb_***", _SECRETS.sub(r"\1***", text))
+    text = _FLAGS.sub(r"\1***", text)
+    return _TOKENS.sub("fsb_***", _ASSIGNMENT.sub(_assignment, text))
 
 
 def _clean(value: Any) -> Any:
     if isinstance(value, str):
-        return redact(value)
+        if len(value) <= MAX_VALUE_CHARS:
+            return redact(value)
+        digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+        shown = redact(value[: MAX_VALUE_CHARS + _MARGIN])[:MAX_VALUE_CHARS]
+        return f"{shown}... [{len(value)} characters, sha256 {digest}]"
     if isinstance(value, dict):
-        return {k: _clean(v) for k, v in value.items()}
+        return {_clean(k): _clean(v) for k, v in list(value.items())[:MAX_ITEMS]}
     if isinstance(value, list):
-        return [_clean(v) for v in value]
+        more = [f"... [{len(value)} items]"] if len(value) > MAX_ITEMS else []
+        return [_clean(v) for v in value[:MAX_ITEMS]] + more
     return value
 
 

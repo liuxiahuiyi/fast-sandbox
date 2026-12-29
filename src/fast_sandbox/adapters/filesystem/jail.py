@@ -24,6 +24,7 @@ from fast_sandbox.core.errors import (
     NotFound,
     PathEscape,
     QuotaExceeded,
+    ReadOnly,
     TooLarge,
 )
 from fast_sandbox.core.paths import TEMP_PREFIX
@@ -31,6 +32,7 @@ from fast_sandbox.ports.files import Entry, Kind, Parts, Written
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+_DENIED = "the file system does not permit this"
 
 
 def _kind(mode: int) -> Kind:
@@ -46,6 +48,29 @@ def _lstat(fd: int, name: str) -> os.stat_result | None:
         return os.stat(name, dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
         return None
+    except PermissionError:  # the directory can be listed but not searched
+        raise ReadOnly(_DENIED) from None
+
+
+def _allow_owner(parent: int, name: str) -> None:
+    """Give the owner access to a directory that is about to be removed.
+
+    A symbolic link put in its place must not be followed: that would change a file outside
+    the tree. Directories of other users are left alone.
+    """
+    path_only = getattr(os, "O_PATH", None)  # Linux only
+    with contextlib.suppress(OSError):
+        if path_only is None:  # macOS
+            mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+            os.chmod(name, stat.S_IMODE(mode) | stat.S_IRWXU, dir_fd=parent, follow_symlinks=False)
+            return
+        # Linux has no lchmod: change the directory behind a descriptor that refuses links.
+        handle = os.open(name, path_only | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            mode = os.fstat(handle).st_mode
+            os.chmod(f"/proc/self/fd/{handle}", stat.S_IMODE(mode) | stat.S_IRWXU)
+        finally:
+            os.close(handle)
 
 
 @contextlib.contextmanager
@@ -60,6 +85,8 @@ def _translate() -> Iterator[None]:
         raise NotDirectory from None
     except FileExistsError:
         raise AlreadyExists from None
+    except PermissionError:
+        raise ReadOnly(_DENIED) from None
     except OSError as error:
         if error.errno in (28, 122):  # ENOSPC, EDQUOT
             raise QuotaExceeded("no space left") from None
@@ -77,6 +104,9 @@ def _visit(
     top: int,
     on_file: Callable[[int, str, os.stat_result], None],
     on_leave: Callable[[int, str], None],
+    *,
+    on_enter: Callable[[int, str], None] = lambda fd, name: None,
+    on_denied: Callable[[], None] = lambda: None,
 ) -> None:
     """Depth-first traversal that holds one descriptor however deep the tree is.
 
@@ -86,7 +116,12 @@ def _visit(
     def scan(fd: int) -> list[str]:
         folders = []
         for name in os.listdir(fd):
-            if info := _lstat(fd, name):
+            try:
+                info = _lstat(fd, name)
+            except ReadOnly:
+                on_denied()
+                break
+            if info:
                 if stat.S_ISDIR(info.st_mode):
                     folders.append(name)
                 else:
@@ -101,8 +136,12 @@ def _visit(
             if pending[-1]:
                 name = pending[-1].pop()
                 identity = _identity(fd)
+                on_enter(fd, name)
                 try:
                     child = os.open(name, _DIR, dir_fd=fd)
+                except PermissionError:
+                    on_denied()
+                    continue
                 except OSError:  # removed or replaced meanwhile
                     continue
                 os.close(fd)
@@ -131,6 +170,8 @@ class LocalTree:
     def _open_child(self, fd: int, name: str) -> int:
         try:
             return os.open(name, _DIR, dir_fd=fd)
+        except PermissionError:
+            raise ReadOnly(_DENIED) from None
         except OSError:
             info = _lstat(fd, name)
             if info is None:
@@ -305,17 +346,26 @@ class LocalTree:
                 self._move_aside(fd, parts[-1])
                 info = None
             if info is None:
-                with _translate():
-                    os.close(os.open(parts[-1], os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=fd))
+                # A running command may put a link here at any moment. O_EXCL never follows it.
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                try:
+                    with _translate():
+                        os.close(os.open(parts[-1], flags, 0o600, dir_fd=fd))
+                except AlreadyExists:
+                    found = _lstat(fd, parts[-1])
+                    if found is None or not stat.S_ISREG(found.st_mode):
+                        raise PathEscape("the file was replaced while it was created") from None
 
     @staticmethod
     def _remove_folder(parent: int, name: str) -> None:
+        _allow_owner(parent, name)
         top = os.open(name, _DIR, dir_fd=parent)
         try:
             _visit(
                 top,
                 lambda fd, child, info: os.unlink(child, dir_fd=fd),
                 lambda fd, child: os.rmdir(child, dir_fd=fd),
+                on_enter=_allow_owner,
             )
         finally:
             os.close(top)
@@ -337,8 +387,14 @@ class LocalTree:
         def count(fd: int, name: str, info: os.stat_result) -> None:
             sizes[0] += info.st_size
 
+        def unreadable() -> None:  # counting it as empty would let the quota be exceeded
+            raise QuotaExceeded(
+                "a directory cannot be read, so storage use is unknown; "
+                "restore its permissions or delete it"
+            )
+
         with self._dir(parts) as fd, _translate():
-            _visit(fd, count, lambda fd, name: None)
+            _visit(fd, count, lambda fd, name: None, on_denied=unreadable)
         return sizes[0]
 
     def signature(self, parts: Parts) -> int:

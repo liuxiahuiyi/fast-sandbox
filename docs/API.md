@@ -50,6 +50,10 @@ skills and shared HOME entries are read-only. URL-encode query parameters.
 | 413 | `TOO_LARGE` |
 | 507 | `QUOTA_EXCEEDED` |
 
+Body limits apply to the bytes received, whatever `Content-Length` says. JSON bodies are limited
+to 64 KiB (`413 TOO_LARGE`). A directory that cannot be read makes writes fail with
+`507 QUOTA_EXCEEDED` because storage use is unknown; delete it or restore its permissions.
+
 ## Session
 
 ### `GET /api/v1/me`

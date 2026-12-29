@@ -125,7 +125,9 @@ System directories are visible inside `execute` only.
 
 `execute` runs `/bin/sh -c` in a new sandbox for every call; only files persist. `stdout` and
 `stderr` are each cut at 1 MiB. A timeout gives `exit_code` 124. Without bubblewrap on the
-server it fails with `EXEC_FAILED`.
+server it fails with `EXEC_FAILED`. A command is
+cancelled when its client disconnects. `glob` and `grep` skip directories that cannot be read and
+report the result as truncated.
 
 ## Skills
 

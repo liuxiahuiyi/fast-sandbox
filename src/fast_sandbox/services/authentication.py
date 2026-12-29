@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import secrets
 import time
 import uuid
+from collections import defaultdict
 
 from fast_sandbox.core.errors import InvalidArgument, NotFound, Unauthenticated
 from fast_sandbox.core.identity import ALL_SCOPES, Principal, tenant_for
@@ -28,6 +30,7 @@ class TokenService:
     def __init__(self, tokens: TokenRepository, *, allow_never: bool = False) -> None:
         self._tokens = tokens
         self.allow_never = allow_never
+        self._creating: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def create(
         self, username: str, name: str, scopes: frozenset[str], days: int | None = DEFAULT_DAYS
@@ -42,18 +45,20 @@ class TokenService:
             raise InvalidArgument("tokens that never expire are disabled (auth.pat_allow_never)")
         if days is not None and not 1 <= days <= MAX_DAYS:
             raise InvalidArgument(f"expiry must be 1 to {MAX_DAYS} days")
-        now = int(time.time())
-        existing = await self._tokens.list_for(username)
-        if (
-            sum(t.revoked_at is None and t.expires_at > now for t in existing)
-            >= MAX_TOKENS_PER_USER
-        ):
-            raise InvalidArgument("too many active tokens; revoke one first")
-        secret = TOKEN_PREFIX + secrets.token_urlsafe(32)
-        expires = NEVER if days is None else now + days * 86400
-        record = AccessToken(uuid.uuid4().hex, username, name, scopes, now, expires)
-        await self._tokens.add(record, _hash(secret))
-        return secret, record
+        # Counting and adding must not interleave, or parallel requests pass the limit together.
+        async with self._creating[username]:
+            now = int(time.time())
+            existing = await self._tokens.list_for(username)
+            if (
+                sum(t.revoked_at is None and t.expires_at > now for t in existing)
+                >= MAX_TOKENS_PER_USER
+            ):
+                raise InvalidArgument("too many active tokens; revoke one first")
+            secret = TOKEN_PREFIX + secrets.token_urlsafe(32)
+            expires = NEVER if days is None else now + days * 86400
+            record = AccessToken(uuid.uuid4().hex, username, name, scopes, now, expires)
+            await self._tokens.add(record, _hash(secret))
+            return secret, record
 
     async def list(self, username: str) -> list[AccessToken]:
         return await self._tokens.list_for(username)

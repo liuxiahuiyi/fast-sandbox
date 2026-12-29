@@ -2,35 +2,74 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import time
 from pathlib import Path
 from typing import Any
 
 import jwt
 
+log = logging.getLogger(__name__)
 ALGORITHMS = ["RS256", "ES256"]
 LEEWAY = 60
 
 
 class KeySet:
-    """Public keys from a JWKS URL (cached) or a local JWKS file."""
+    """Public keys from a JWKS URL (cached) or a local JWKS file.
+
+    A URL is fetched again after ``LIFESPAN`` seconds, so a key that was removed there stops
+    being accepted, or for an unknown key id, so a new key is picked up. Anyone can send a token
+    with a made-up key id, so there is one fetch at a time and at most one per ``COOLDOWN``,
+    whether it succeeds or not.
+    """
+
+    LIFESPAN = 300.0
+    COOLDOWN = 10.0
 
     def __init__(self, source: str) -> None:
         self._client: jwt.PyJWKClient | None = None
         self._file: Path | None = None
         if source.startswith(("http://", "https://")):
-            self._client = jwt.PyJWKClient(source, cache_keys=True, lifespan=300, timeout=10)
+            self._client = jwt.PyJWKClient(source, cache_jwk_set=False, timeout=10)
         else:
             self._file = Path(source)
+        self._cached: dict[str, Any] = {}
+        self._fetched = self._attempted = float("-inf")
+        self._lock = asyncio.Lock()
 
     async def key_for(self, token: str) -> Any:
         """Raise ``jwt.PyJWTError`` or ``OSError`` when no key matches."""
+        kid = jwt.get_unverified_header(token).get("kid")
         if self._client:
-            client = self._client
-            return (await asyncio.to_thread(client.get_signing_key_from_jwt, token)).key
+            return await self._remote(self._client, kid)
         assert self._file is not None  # noqa: S101
         keys = jwt.PyJWKSet.from_dict(json.loads(self._file.read_text(encoding="utf-8")))
-        kid = jwt.get_unverified_header(token).get("kid")
         for key in keys.keys:
             if key.key_id == kid or (kid is None and len(keys.keys) == 1):
                 return key.key
         raise jwt.InvalidKeyError("unknown key id")
+
+    async def _remote(self, client: jwt.PyJWKClient, kid: Any) -> Any:
+        if kid not in self._cached or self._expired():
+            async with self._lock:  # whoever waited here finds the work already done
+                wanted = kid not in self._cached or self._expired()
+                if wanted and time.monotonic() - self._attempted >= self.COOLDOWN:
+                    await self._fetch(client)
+        if kid not in self._cached or self._expired():
+            raise jwt.PyJWKClientError("no usable signing key")
+        return self._cached[kid]
+
+    def _expired(self) -> bool:
+        return time.monotonic() - self._fetched >= self.LIFESPAN
+
+    async def _fetch(self, client: jwt.PyJWKClient) -> None:
+        self._attempted = time.monotonic()
+        try:
+            keys = await asyncio.to_thread(client.get_jwk_set)
+        except Exception as error:  # unreachable, not JSON, no usable key
+            log.warning("cannot fetch %s: %s", client.uri, error)
+            return
+        self._cached = {
+            k.key_id: k.key for k in keys.keys if k.key_id and k.public_key_use in ("sig", None)
+        }
+        self._fetched = time.monotonic()

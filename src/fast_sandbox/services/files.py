@@ -19,7 +19,9 @@ from fast_sandbox.core.errors import (
     EditNotFound,
     InvalidArgument,
     NotFound,
+    PathEscape,
     QuotaExceeded,
+    ReadOnly,
     SkillInvalid,
     TooLarge,
 )
@@ -96,6 +98,7 @@ class FileService:
         self._storage_max = storage_max_bytes
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._usage: dict[str, tuple[float, int]] = {}
+        self._generation: defaultdict[str, int] = defaultdict(int)
         self._searches = asyncio.Semaphore(MAX_SEARCHES)
         self._tenant_searches: defaultdict[str, asyncio.Semaphore] = defaultdict(
             lambda: asyncio.Semaphore(MAX_SEARCHES_PER_TENANT)
@@ -115,6 +118,7 @@ class FileService:
             raise QuotaExceeded("tenant storage quota would be exceeded")
 
     def invalidate_usage(self, tenant: str) -> None:
+        self._generation[tenant] += 1
         self._usage.pop(tenant, None)
 
     def view(self, tenant: str) -> TenantView:
@@ -194,13 +198,14 @@ class FileService:
             deadline = time.monotonic() + GLOB_SECONDS
             found: list[str] = []
             truncated = False
-            for parts, _ in view.walk(base):
+            skipped: list[Parts] = []
+            for parts, _ in view.walk(base, skipped):
                 if time.monotonic() > deadline or len(found) >= MAX_GLOB_RESULTS:
                     truncated = True
                     break
                 if matcher.matches(parts[len(base) :]):
                     found.append(printable(join(parts)))
-            return GlobResult(sorted(found), truncated)
+            return GlobResult(sorted(found), truncated or bool(skipped))
 
         return await self._search(who, work)
 
@@ -228,9 +233,10 @@ class FileService:
         def work(view: TenantView) -> GrepResult:
             deadline = time.monotonic() + GREP_SECONDS
             matches: list[Match] = []
+            skipped: list[Parts] = []
             single = view.stat(base).kind == "file"
             files: Iterable[tuple[Parts, Entry]] = (
-                [(base, view.stat(base))] if single else view.walk(base)
+                [(base, view.stat(base))] if single else view.walk(base, skipped)
             )
             for parts, entry in files:
                 if time.monotonic() > deadline:
@@ -240,7 +246,8 @@ class FileService:
                 try:
                     with view.open_read(parts) as handle:
                         data = handle.read(self.read_max_bytes)
-                except (NotFound, PermissionError):
+                except (NotFound, PathEscape, PermissionError, ReadOnly):
+                    skipped.append(parts)
                     continue
                 if b"\0" in data:
                     continue
@@ -249,7 +256,7 @@ class FileService:
                         matches.append(Match(printable(join(parts)), number, line[:MAX_LINE_CHARS]))
                         if len(matches) >= MAX_GREP_MATCHES:
                             return GrepResult(matches, True)
-            return GrepResult(matches, False)
+            return GrepResult(matches, bool(skipped))
 
         return await self._search(who, work)
 
@@ -357,8 +364,10 @@ class FileService:
 
         def work(view: TenantView) -> None:
             location = view.location(view.rules.check_delete(parts))
-            location.tree.remove(location.parts, recursive=recursive)
-            self.invalidate_usage(who.tenant)
+            try:
+                location.tree.remove(location.parts, recursive=recursive)
+            finally:  # a failure may leave part of the tree removed
+                self.invalidate_usage(who.tenant)
 
         await self._write(who, work)
 
@@ -415,16 +424,19 @@ class FileService:
             if room < limit:
                 raise QuotaExceeded("tenant storage quota would be exceeded") from None
             raise TooLarge(f"content is larger than {limit} bytes") from None
-        stamp, value = self._usage[tenant]
-        self._usage[tenant] = (stamp, value + written.size - replaced)
+        # A command of this tenant may have finished meanwhile and dropped the cached value.
+        if cached := self._usage.get(tenant):
+            self._usage[tenant] = (cached[0], cached[1] + written.size - replaced)
         return written
 
     def _used(self, tenant: str, tree: FileTree) -> int:
         cached = self._usage.get(tenant)
         if cached and time.monotonic() - cached[0] < 30:
             return cached[1]
+        generation = self._generation[tenant]
         value = tree.disk_usage()
-        self._usage[tenant] = (time.monotonic(), value)
+        if self._generation[tenant] == generation:  # otherwise it may already be stale
+            self._usage[tenant] = (time.monotonic(), value)
         return value
 
 

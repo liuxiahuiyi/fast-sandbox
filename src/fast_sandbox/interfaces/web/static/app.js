@@ -3,6 +3,8 @@
 
 const $ = (id) => document.getElementById(id);
 const state = { me: null, path: "/", expanded: new Set(["/"]), previewing: null, editor: null };
+// Responses can arrive out of order. Each load takes a number; only the newest one is shown.
+const latest = { directory: 0, preview: 0 };
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -91,9 +93,11 @@ function isSharedArea(path) {
 }
 
 async function openDirectory(path) {
+  const load = ++latest.directory;
   const { entries } = await api("list?path=" + q(path));
-  state.path = path;
   const current = path === "/" ? { read_only: false } : await api("stat?path=" + q(path));
+  if (load !== latest.directory) return;
+  state.path = path;
   const writable = canWrite(path) && !current.read_only;
   $("upload").hidden = $("new-folder").hidden = !writable;
   const shareable = state.me.admin && isSharedArea(path);
@@ -122,7 +126,8 @@ async function openDirectory(path) {
     row.append(cell);
     body.append(row);
   }
-  $("tree").replaceChildren(await treeNode("/", "/"));
+  const tree = await treeNode("/", "/");
+  if (load === latest.directory) $("tree").replaceChildren(tree);
 }
 
 function entryRow(entry) {
@@ -175,6 +180,7 @@ function setEditing(editor) {
 }
 
 function closePreview() {
+  latest.preview++;
   state.previewing = null;
   setEditing(null);
   $("preview").hidden = true;
@@ -182,7 +188,9 @@ function closePreview() {
 
 async function startEditing() {
   const { path } = state.previewing;
+  const load = latest.preview;
   const { text, version } = await api("content?path=" + q(path));
+  if (load !== latest.preview || state.editor) return;
   // A text area only keeps "\n"; remember the file's line ending so saving does not change it.
   const crlf = text.split("\r\n").length - 1;
   const lines = text.split("\n").length - 1;
@@ -214,13 +222,14 @@ async function save() {
   }
   editor.version = saved.version;
   editor.initial = value;
-  if (state.previewing) state.previewing.size = saved.size;
+  if (state.editor === editor && state.previewing) state.previewing.size = saved.size;
   notify("已保存");
   await openDirectory(state.path);
 }
 
 async function preview(entry) {
   if (!mayDiscard()) return;
+  const load = ++latest.preview;
   state.previewing = entry;
   setEditing(null);
   const body = $("preview-body");
@@ -233,6 +242,7 @@ async function preview(entry) {
     body.append(image);
   } else {
     const page = await api("read?path=" + q(entry.path) + "&limit=2000");
+    if (load !== latest.preview) return;
     let text = "二进制文件，请下载查看。";
     if (!page.binary) {
       const lines = page.total_lines ? page.text.split("\n") : [];

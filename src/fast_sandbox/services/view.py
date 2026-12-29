@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import BinaryIO
 
 from fast_sandbox.core.access import SHARED, SKILLS, PathRules, Source, Target
-from fast_sandbox.core.errors import NotFound
+from fast_sandbox.core.errors import NotDirectory, NotFound, PathEscape, ReadOnly
 from fast_sandbox.core.paths import MAX_DEPTH, RESERVED_NAMES, TEMP_PREFIX
 from fast_sandbox.ports.files import Entry, FileTree, Parts
 from fast_sandbox.services.skills import Catalog
@@ -95,14 +95,25 @@ class TenantView:
                 entries[name] = self.stat((*self.home, name))
         return [entries[name] for name in sorted(entries)]
 
-    def walk(self, parts: Parts) -> Iterator[tuple[Parts, Entry]]:
-        """Depth-first traversal that never follows symbolic links."""
+    def walk(
+        self, parts: Parts, skipped: list[Parts] | None = None
+    ) -> Iterator[tuple[Parts, Entry]]:
+        """Depth-first traversal that never follows symbolic links.
+
+        Directories below ``parts`` that cannot be read are added to ``skipped``.
+        """
         stack = [parts]
         while stack:
             current = stack.pop()
             try:
                 entries = self.listdir(current)
             except NotFound:
+                continue
+            except (ReadOnly, PathEscape, NotDirectory, PermissionError):
+                if current == parts:
+                    raise
+                if skipped is not None:
+                    skipped.append(current)
                 continue
             for entry in entries:
                 path = (*current, entry.name)

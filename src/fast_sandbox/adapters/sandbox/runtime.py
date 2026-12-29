@@ -16,6 +16,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import anyio
+
 from fast_sandbox.adapters.sandbox import network
 from fast_sandbox.adapters.sandbox.bwrap import SECCOMP_FD, Profile, build_argv
 from fast_sandbox.adapters.sandbox.limits import (
@@ -111,7 +113,10 @@ class BwrapSandbox:
             done = await asyncio.shield(work)
         except asyncio.CancelledError:
             cancel.set()
-            await work
+            # Shielded: a cancelled scope would cancel this wait again, and the slot of this
+            # command would be given away while its process is still running.
+            with anyio.CancelScope(shield=True):
+                await asyncio.wait({work})
             raise
         except (OSError, subprocess.SubprocessError) as error:
             raise ExecFailed(f"cannot start the sandbox: {error}") from error

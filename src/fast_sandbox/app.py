@@ -123,13 +123,20 @@ def remove_stale_uploads(config: Config) -> None:
         for directory, folders, files in os.walk(root):
             for name in [*folders, *files]:
                 path = os.path.join(directory, name)
-                if not name.startswith(TEMP_PREFIX) or os.lstat(path).st_mtime >= cutoff:
+                if not name.startswith(TEMP_PREFIX):
                     continue
-                if name in folders and not os.path.islink(path):
-                    shutil.rmtree(path, ignore_errors=True)
-                    folders.remove(name)
-                else:
-                    os.unlink(path)
+                # Tenants control these trees. A file that cannot be removed must not stop the
+                # server from starting.
+                try:
+                    if os.lstat(path).st_mtime >= cutoff:
+                        continue
+                    if name in folders and not os.path.islink(path):
+                        shutil.rmtree(path, ignore_errors=True)
+                        folders.remove(name)
+                    else:
+                        os.unlink(path)
+                except OSError as error:
+                    log.warning("cannot remove the stale upload %s: %s", path, error)
 
 
 def create_application(config: Config) -> Application:

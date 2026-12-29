@@ -19,6 +19,7 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Route
+from starlette.types import Message, Receive
 
 from fast_sandbox.core.errors import (
     InvalidArgument,
@@ -27,7 +28,7 @@ from fast_sandbox.core.errors import (
     TooLarge,
     Unauthenticated,
 )
-from fast_sandbox.core.identity import Principal
+from fast_sandbox.core.identity import SCOPE_WRITE, Principal
 from fast_sandbox.core.paths import normalize_name
 from fast_sandbox.interfaces.context import Services
 from fast_sandbox.interfaces.http import error_response
@@ -36,6 +37,32 @@ from fast_sandbox.services.audit import audited
 from fast_sandbox.services.authentication import NEVER
 
 SESSION_COOKIE = "fs_session"
+MAX_JSON_BYTES = 64 * 1024  # paths, names and scopes
+
+
+def _capped(receive: Receive, limit: int) -> Receive:
+    received = 0
+
+    async def counted() -> Message:
+        nonlocal received
+        message = await receive()
+        received += len(message.get("body", b""))
+        if received > limit:
+            raise TooLarge(f"send at most {limit} bytes")
+        return message
+
+    return counted
+
+
+async def _read_body(request: Request, limit: int) -> bytes:
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise TooLarge(f"send at most {limit} bytes")
+    return bytes(body)
+
+
 STATE_COOKIE = "fs_login"
 _IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
            ".gif": "image/gif", ".webp": "image/webp"}  # fmt: skip
@@ -293,6 +320,7 @@ class WebApi:
 
     async def save_content(self, request: Request) -> Response:
         who = await self._writer(request)
+        who.require(SCOPE_WRITE)  # before anything is read
         limit = self.services.files.write_max_bytes
         length = request.headers.get("content-length", "")
         if not length.isdigit() or int(length) > limit:
@@ -301,7 +329,7 @@ class WebApi:
         version = request.query_params.get("version", "")
         if not version:
             raise InvalidArgument("pass the version returned when the file was opened")
-        data = await request.body()
+        data = await _read_body(request, limit)
         async with audited(self.services.audit, who, "save", {"path": path}) as record:
             written = await self.services.files.save(who, path, data, version)
             record.update(bytes=written.size, sha256=written.sha256)
@@ -309,13 +337,16 @@ class WebApi:
 
     async def upload(self, request: Request) -> Response:
         who = await self._writer(request)
+        who.require(SCOPE_WRITE)
         limit = self.services.upload_max_bytes
         length = request.headers.get("content-length", "")
         if not length.isdigit() or int(length) > limit + 1024 * 1024:
             raise TooLarge(f"upload at most {limit} bytes, with a Content-Length header")
         directory = request.query_params.get("path", "/").rstrip("/")
         overwrite = request.query_params.get("overwrite") == "true"
-        async with request.form(max_files=1, max_fields=1) as form:
+        # Content-Length can lie about a chunked body, so the bytes are counted as they arrive.
+        capped = Request(request.scope, _capped(request.receive, limit + 1024 * 1024))
+        async with capped.form(max_files=1, max_fields=1) as form:
             upload = form.get("file")
             if not isinstance(upload, UploadFile) or not upload.filename:
                 raise InvalidArgument("send one file in the multipart field 'file'")
@@ -335,8 +366,8 @@ class WebApi:
 
     async def _body(self, request: Request) -> dict[str, Any]:
         try:
-            body = await request.json()
-        except ValueError:
+            body = json.loads(await _read_body(request, MAX_JSON_BYTES))
+        except (ValueError, RecursionError):
             body = None
         if not isinstance(body, dict):
             raise InvalidArgument("expected a JSON object")
@@ -352,6 +383,7 @@ class WebApi:
 
     async def upload_tree(self, request: Request) -> Response:
         who = await self._writer(request)
+        who.require(SCOPE_WRITE)
         limit = self.services.tree.max_bytes
         length = request.headers.get("content-length", "")
         if not length.isdigit() or int(length) > limit:
