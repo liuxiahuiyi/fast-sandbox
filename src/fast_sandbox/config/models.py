@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from fast_sandbox.core.identity import is_tenant_name
+from fast_sandbox.core.identity import ALL_SCOPES, is_tenant_name
 
 DATABASE_ENV = "FAST_SANDBOX_DATABASE_URL"
 
@@ -42,11 +42,35 @@ class Server(_Section):
 class Auth(_Section):
     platform_issuer: str | None = None
     platform_jwks: str | None = None
+    # The claim that names the user, or several: the first one the token has is used. Platforms
+    # that act for a person often name the person in a claim of their own.
+    platform_user_claim: list[str] = ["sub"]
+    platform_max_lifetime: int = Field(default=300, ge=1)  # seconds; longer tokens are refused
+    platform_default_scopes: frozenset[str] = frozenset()  # used when a token has no scope claim
+    # The claim that names the calling agent in the audit log. RFC 8693 calls it "act".
+    platform_actor_claim: str = Field(default="act", min_length=1)
+    pat_allow_never: bool = False  # may users create access tokens that never expire
     user_claim: str = "preferred_username"
     admins: frozenset[str] = frozenset()  # may change shared content
     disabled: bool = False  # no authentication at all: everyone acts as ``disabled_user``
     disabled_user: str = "dev"
     disabled_allow_remote: bool = False  # also when listening beyond this machine
+
+    @field_validator("platform_user_claim", mode="before")
+    @classmethod
+    def _claim_list(cls, value: object) -> object:
+        claims = [value] if isinstance(value, str) else value
+        if isinstance(claims, list) and (not claims or "" in claims):
+            raise ValueError("platform_user_claim needs at least one claim name, none empty")
+        return claims
+
+    @field_validator("platform_default_scopes")
+    @classmethod
+    def _known_scopes(cls, value: frozenset[str]) -> frozenset[str]:
+        unknown = value - ALL_SCOPES
+        if unknown:
+            raise ValueError(f"unknown scopes: {', '.join(sorted(unknown))}")
+        return value
 
     @model_validator(mode="after")
     def _pair(self) -> Auth:

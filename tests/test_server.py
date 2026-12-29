@@ -246,3 +246,34 @@ def test_web_ui_tokens(server: Server) -> None:
     assert other.post(revoke, headers=other_headers).status_code == 404
     assert client.post(revoke, headers=headers).status_code == 200
     assert httpx.post(f"{server.url}/mcp", json={}, headers=auth).status_code == 401
+
+
+@pytest.fixture
+def forever_server(tmp_path: Path) -> Iterator[Server]:
+    config = make_config(tmp_path, free_port(), auth={"pat_allow_never": True})
+    yield from serve(config, tmp_path)
+
+
+def test_tokens_that_never_expire_are_off_by_default(server: Server) -> None:
+    client, headers = session(server)
+    body = {"name": "ci", "scopes": [SCOPE_READ], "expires_days": None}
+    refused = client.post("/api/v1/tokens", json=body, headers=headers)
+    assert refused.status_code == 400 and "pat_allow_never" in refused.json()["message"]
+    assert client.get("/api/v1/me").json()["token_never_allowed"] is False
+    assert client.get("/api/v1/tokens").json()["tokens"] == []
+
+
+def test_web_ui_token_that_never_expires(forever_server: Server) -> None:
+    server = forever_server
+    client, headers = session(server)
+    assert client.get("/api/v1/me").json()["token_never_allowed"] is True
+    forever = {"name": "ci", "scopes": [SCOPE_READ], "expires_days": None}
+    created = client.post("/api/v1/tokens", json=forever, headers=headers).json()
+    assert created["never_expires"] is True and created["expires_at"] >= 253402300799
+    auth = {"Authorization": f"Bearer {created['secret']}"}
+    assert httpx.post(f"{server.url}/mcp", json={}, headers=auth).status_code != 401
+    for days in (0, 366, "30", True):
+        body = {"name": "bad", "scopes": [SCOPE_READ], "expires_days": days}
+        assert client.post("/api/v1/tokens", json=body, headers=headers).status_code == 400
+    listed = {t["name"]: t for t in client.get("/api/v1/tokens").json()["tokens"]}
+    assert listed["ci"]["never_expires"] is True and "bad" not in listed

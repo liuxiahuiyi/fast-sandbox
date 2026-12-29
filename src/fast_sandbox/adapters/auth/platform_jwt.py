@@ -13,13 +13,32 @@ from fast_sandbox.core.errors import Unauthenticated
 from fast_sandbox.ports.identity import VerifiedToken
 
 log = logging.getLogger(__name__)
-MAX_LIFETIME = 300
 
 
 class PlatformJwtVerifier:
-    def __init__(self, issuer: str, jwks: str, audience: str) -> None:
+    """Checks the standard claims, then reads the user from ``user_claim``.
+
+    Which claim names the user, how long a token may live and what a token without
+    a scope claim may do differ between platforms, so they are options.
+    """
+
+    def __init__(
+        self,
+        issuer: str,
+        jwks: str,
+        audience: str,
+        *,
+        user_claims: tuple[str, ...] = ("sub",),
+        max_lifetime: int = 300,
+        default_scopes: frozenset[str] = frozenset(),
+        actor_claim: str = "act",
+    ) -> None:
         self._issuer = issuer
         self._audience = audience
+        self._user_claims = user_claims
+        self._max_lifetime = max_lifetime
+        self._default_scopes = default_scopes
+        self._actor_claim = actor_claim
         self._keys = KeySet(jwks)
 
     async def verify(self, token: str) -> VerifiedToken:
@@ -36,15 +55,24 @@ class PlatformJwtVerifier:
         except (jwt.PyJWTError, OSError, json.JSONDecodeError) as error:
             log.info("platform token rejected: %s", error)
             raise Unauthenticated("invalid token") from None
-        if claims["exp"] - time.time() > MAX_LIFETIME + LEEWAY:
+        if claims["exp"] - time.time() > self._max_lifetime + LEEWAY:
             raise Unauthenticated("token lifetime is too long")
-        scope = claims.get("scope", "")
-        if isinstance(scope, str):
-            scope = scope.split()
-        if not isinstance(scope, list):
-            raise Unauthenticated("scope must be a string or a list")
-        scopes = [str(s) for s in scope]
-        actor = claims.get("act")
+        # A claim that is present but unusable is an error: never fall back to another identity.
+        name = next((c for c in self._user_claims if c in claims), None)
+        username = claims.get(name) if name else None
+        if not isinstance(username, str) or not username:
+            wanted = name or ", ".join(self._user_claims)
+            raise Unauthenticated(f"token has no usable {wanted} claim")
+        if "scope" in claims:
+            scope = claims["scope"]
+            if isinstance(scope, str):
+                scope = scope.split()
+            if not isinstance(scope, list):
+                raise Unauthenticated("scope must be a string or a list")
+            scopes = frozenset(str(s) for s in scope)
+        else:
+            scopes = self._default_scopes
+        actor = claims.get(self._actor_claim)
         if isinstance(actor, dict):
             actor = actor.get("sub")
-        return VerifiedToken(str(claims["sub"]), frozenset(scopes), str(actor) if actor else None)
+        return VerifiedToken(username, frozenset(scopes), str(actor) if actor else None)

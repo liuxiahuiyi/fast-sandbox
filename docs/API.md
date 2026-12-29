@@ -57,7 +57,7 @@ skills and shared HOME entries are read-only. URL-encode query parameters.
 ```json
 {"username": "alice", "tenant": "alice", "admin": false, "home": "/home/fast-sandbox",
  "csrf_token": "...",
- "upload_max_bytes": 104857600, "read_max_bytes": 10485760, "mcp_url": "https://sandbox.example.com/mcp"}
+ "upload_max_bytes": 104857600, "read_max_bytes": 10485760, "mcp_url": "https://sandbox.example.com/mcp", "token_never_allowed": false}
 ```
 
 ### `POST /api/v1/logout`
@@ -178,7 +178,9 @@ Returns `{"path": "/a", "removed": "personal"}` or `"shared"`. `/`, `/skills`, `
 ### `POST /api/v1/tokens`
 
 Body `{"name": "laptop", "scopes": ["sandbox:files.read"], "expires_days": 90}`. Scopes:
-`sandbox:files.read`, `sandbox:files.write`, `sandbox:execute`. Expiry: 1 to 365 days. At most
+`sandbox:files.read`, `sandbox:files.write`, `sandbox:execute`. Expiry: 1 to 365 days, or `null`
+for a token that never expires (`never_expires` is then `true`), which is refused unless
+`auth.pat_allow_never` is set. At most
 20 active tokens per user. Returns `201` with the token fields and `secret`, which is shown
 only once.
 

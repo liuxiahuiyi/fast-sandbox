@@ -74,7 +74,7 @@ def token_service(config: Config) -> tuple[TokenService, AsyncEngine]:
     """For the local ``token`` command, without probing the sandbox."""
     migrate(config.database.path)
     engine = create_database(config.database.path)
-    return TokenService(SqlTokens(engine)), engine
+    return TokenService(SqlTokens(engine), allow_never=config.auth.pat_allow_never), engine
 
 
 def skill_report(root: Path) -> dict[str, str | None]:
@@ -196,11 +196,19 @@ def create_application(config: Config) -> Application:
     public_url = config.server.public_url
     auth = config.auth
     platform = (
-        PlatformJwtVerifier(auth.platform_issuer, auth.platform_jwks, f"{public_url}/mcp")
+        PlatformJwtVerifier(
+            auth.platform_issuer,
+            auth.platform_jwks,
+            f"{public_url}/mcp",
+            user_claims=tuple(auth.platform_user_claim),
+            max_lifetime=auth.platform_max_lifetime,
+            default_scopes=auth.platform_default_scopes,
+            actor_claim=auth.platform_actor_claim,
+        )
         if auth.platform_issuer and auth.platform_jwks
         else None
     )
-    tokens = TokenService(SqlTokens(engine))
+    tokens = TokenService(SqlTokens(engine), allow_never=auth.pat_allow_never)
     services = Services(
         files=files,
         tree=TreeService(files, max_bytes=limits.upload_mb * 1024 * 1024),
@@ -213,6 +221,7 @@ def create_application(config: Config) -> Application:
         public_url=public_url,
         upload_max_bytes=limits.upload_mb * 1024 * 1024,
         anonymous=anonymous,
+        platform_issuer=auth.platform_issuer if platform else None,
     )
 
     async def shutdown() -> None:

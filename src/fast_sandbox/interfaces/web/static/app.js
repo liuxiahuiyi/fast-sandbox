@@ -309,7 +309,7 @@ function clientSetups(url, secret) {
       `claude mcp add --transport http sandbox ${url} ${header}`],
     ["Codex", "添加到 ~/.codex/config.toml：",
       `[mcp_servers.sandbox]\nurl = "${url}"\nhttp_headers = { Authorization = "Bearer ${secret}" }`],
-    ["OpenCode", "在终端运行（适用于 1.x 版本）：",
+    ["OpenCode", "在终端运行：",
       `opencode mcp add sandbox --url ${url} --header "Authorization=Bearer ${secret}"`],
     ["Trae CLI", "在终端运行：",
       `trae-cli mcp add-json sandbox '${JSON.stringify({ type: "http", url, headers })}'`],
@@ -350,7 +350,8 @@ async function loadTokens() {
     }
     row.append(el("td", "", token.name),
       el("td", "", token.scopes.map((s) => s.replace("sandbox:", "")).join(", ")),
-      el("td", "", formatTime(token.expires_at)), el("td", "", formatTime(token.last_used_at)), actions);
+      el("td", "", token.never_expires ? "永不过期" : formatTime(token.expires_at)),
+      el("td", "", formatTime(token.last_used_at)), actions);
     body.append(row);
   }
 }
@@ -372,6 +373,7 @@ function showLogin() {
 for (const tab of document.querySelectorAll(".ov-header .ov-tabs__item")) {
   tab.addEventListener("click", () => { if (state.me) showView(tab.dataset.view); });
 }
+$("token-forever").addEventListener("change", (event) => { $("token-days").disabled = event.target.checked; });
 $("refresh").addEventListener("click", () => run(() => openDirectory(state.path)));
 $("preview-close").addEventListener("click", () => { if (mayDiscard()) closePreview(); });
 $("preview-edit").addEventListener("click", () => run(startEditing));
@@ -415,7 +417,8 @@ $("token-form").addEventListener("submit", (event) => {
   const form = new FormData(event.target);
   run(async () => {
     const token = await api("tokens", { method: "POST", json: {
-      name: form.get("name"), scopes: form.getAll("scope"), expires_days: Number(form.get("days")),
+      name: form.get("name"), scopes: form.getAll("scope"),
+      expires_days: $("token-forever").checked ? null : Number(form.get("days")),
     } });
     $("token-value").textContent = token.secret;
     showSetups(clientSetups(state.me.mcp_url, token.secret));
@@ -434,5 +437,6 @@ run(async () => {
   $("user").textContent = state.me.username + "（租户 " + state.me.tenant + "）" +
     (state.me.admin ? " · 管理员" : "");
   $("logout").hidden = false;
+  $("token-forever-option").hidden = !state.me.token_never_allowed;
   showView("files");
 });

@@ -36,6 +36,11 @@ storage_mb = 1024
 # [auth]
 # platform_issuer = "agent-platform"
 # platform_jwks = "https://platform.example.com/.well-known/jwks.json"
+# platform_user_claim = "sub"                 # or a list, first present wins: ["sender_sub", "sub"]
+# platform_max_lifetime = 300                 # seconds; tokens living longer are refused
+# platform_default_scopes = []                # used when a token has no scope claim
+# platform_actor_claim = "act"                # the calling agent, for the audit log
+# pat_allow_never = false                     # may users create tokens that never expire
 # user_claim = "preferred_username"
 
 [ui]

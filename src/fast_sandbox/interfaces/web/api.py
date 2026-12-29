@@ -33,6 +33,7 @@ from fast_sandbox.interfaces.context import Services
 from fast_sandbox.interfaces.http import error_response
 from fast_sandbox.ports.identity import RedirectIdentityProvider
 from fast_sandbox.services.audit import audited
+from fast_sandbox.services.authentication import NEVER
 
 SESSION_COOKIE = "fs_session"
 STATE_COOKIE = "fs_login"
@@ -163,6 +164,7 @@ class WebApi:
             "upload_max_bytes": self.services.upload_max_bytes,
             "read_max_bytes": self.services.files.read_max_bytes,
             "mcp_url": f"{self.services.public_url}/mcp",
+            "token_never_allowed": self.services.tokens.allow_never,
         }
 
     async def login(self, request: Request) -> Response:
@@ -393,6 +395,7 @@ class WebApi:
             "scopes": sorted(token.scopes),
             "created_at": token.created_at,
             "expires_at": token.expires_at,
+            "never_expires": token.expires_at >= NEVER,
             "revoked_at": token.revoked_at,
             "last_used_at": token.last_used_at,
         }
@@ -406,8 +409,8 @@ class WebApi:
         who = await self._session_writer(request)
         body = await self._body(request)
         scopes, days = body.get("scopes"), body.get("expires_days", 90)
-        if not isinstance(scopes, list) or not isinstance(days, int):
-            raise InvalidArgument("scopes must be a list and expires_days an integer")
+        if not isinstance(scopes, list) or not (days is None or type(days) is int):
+            raise InvalidArgument("scopes must be a list; expires_days an integer or null")
         name = str(body.get("name", ""))
         args = {"name": name, "scopes": scopes, "days": days}
         async with audited(self.services.audit, who, "create_access_token", args) as record:

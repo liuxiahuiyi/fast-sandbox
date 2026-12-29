@@ -40,7 +40,7 @@ For full isolation a container needs `--security-opt systempaths=unconfined` and
 
 - Terminate TLS in front of the server and set `public_url` to the external address.
 - Set the request body limit to at least `limits.upload_mb`.
-- A proxy that redirects to a login page must let `/mcp` and `/healthz` through unchanged,
+- A proxy that redirects to a login page must let `/mcp`, `/healthz` and `/.well-known/oauth-protected-resource/mcp` through unchanged,
   including the `Authorization` header. Keep the login on `/home` and `/api/v1/*`.
 
 ## Administrators and shared content

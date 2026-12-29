@@ -33,9 +33,11 @@ import uvicorn
 from fast_sandbox.app import create_application
 from fast_sandbox.config import Config
 from fast_sandbox.core.identity import ALL_SCOPES
+from fast_sandbox.services.authentication import TokenService
 
 BASE = Path("/tmp/fast-sandbox")  # noqa: S108
 PORT = 8443
+TOKEN_NAME = "local"  # noqa: S105 - the name of the token this script makes
 URL = f"http://127.0.0.1:{PORT}"
 SKILL = "---\nname: hello\ndescription: A sample shared skill.\n---\nSay hello.\n"
 
@@ -86,12 +88,21 @@ def prepare() -> Config:
     return Config.model_validate(data)
 
 
+async def local_token(tokens: TokenService) -> str:
+    """A fresh token for this run. Earlier ones are revoked so restarts never hit the limit."""
+    for old in await tokens.list("alice"):
+        if old.name == TOKEN_NAME and old.revoked_at is None:
+            await tokens.revoke("alice", old.id)
+    secret, _ = await tokens.create("alice", TOKEN_NAME, ALL_SCOPES)
+    return secret
+
+
 def main() -> None:
     application = create_application(prepare())
     services = application.services
 
     async def credentials() -> tuple[str, str]:
-        token, _ = await services.tokens.create("alice", "local", ALL_SCOPES)
+        token = await local_token(services.tokens)
         session = await services.sessions.create("alice")
         await application.engine.dispose()  # connections belong to this event loop
         return token, session

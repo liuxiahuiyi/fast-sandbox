@@ -15,3 +15,12 @@ Dependencies point inwards: `core` imports nothing else from the project, `servi
 
 Changes to path handling, mounts or authentication need a test that fails without them.
 `scripts/verify_sandbox.py` checks the mount layout on a real Linux host or container.
+
+**Every new or changed line of code needs tests.** Cover the normal path and the boundaries: limits
+(the exact limit, one above and one below), empty and malformed input, and the failure a caller
+sees. Configuration options need tests for their defaults, for invalid values and for their effect.
+Check that a test fails when the behaviour is broken (for example by mutating the code), and
+include the browser tests for any change to `app.js`, `index.html` or `app.css`.
+
+Documentation follows the code in the same change: `docs/DESIGN.md` (Chinese), `docs/API.md`,
+`docs/MCP.md`, `docs/DEPLOYMENT.md`, `README.md` and `deploy/config.example.toml` for every option.

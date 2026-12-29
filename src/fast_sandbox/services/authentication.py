@@ -16,6 +16,8 @@ TOKEN_PREFIX = "fsb_"  # noqa: S105 - public prefix, not a secret
 DEFAULT_DAYS = 90
 MAX_DAYS = 365
 MAX_TOKENS_PER_USER = 20
+# Stored as the expiry of a token that never expires (9999-12-31 23:59:59 UTC).
+NEVER = 253402300799
 
 
 def _hash(secret: str) -> str:
@@ -23,19 +25,22 @@ def _hash(secret: str) -> str:
 
 
 class TokenService:
-    def __init__(self, tokens: TokenRepository) -> None:
+    def __init__(self, tokens: TokenRepository, *, allow_never: bool = False) -> None:
         self._tokens = tokens
+        self.allow_never = allow_never
 
     async def create(
-        self, username: str, name: str, scopes: frozenset[str], days: int = DEFAULT_DAYS
+        self, username: str, name: str, scopes: frozenset[str], days: int | None = DEFAULT_DAYS
     ) -> tuple[str, AccessToken]:
-        """Return the secret (shown once) and its record."""
+        """Return the secret (shown once) and its record. ``days=None`` never expires."""
         name = name.strip()
         if not 1 <= len(name) <= 128:
             raise InvalidArgument("name must be 1 to 128 characters")
         if not scopes or not scopes <= ALL_SCOPES:
             raise InvalidArgument(f"scopes must be chosen from: {', '.join(sorted(ALL_SCOPES))}")
-        if not 1 <= days <= MAX_DAYS:
+        if days is None and not self.allow_never:
+            raise InvalidArgument("tokens that never expire are disabled (auth.pat_allow_never)")
+        if days is not None and not 1 <= days <= MAX_DAYS:
             raise InvalidArgument(f"expiry must be 1 to {MAX_DAYS} days")
         now = int(time.time())
         existing = await self._tokens.list_for(username)
@@ -45,7 +50,8 @@ class TokenService:
         ):
             raise InvalidArgument("too many active tokens; revoke one first")
         secret = TOKEN_PREFIX + secrets.token_urlsafe(32)
-        record = AccessToken(uuid.uuid4().hex, username, name, scopes, now, now + days * 86400)
+        expires = NEVER if days is None else now + days * 86400
+        record = AccessToken(uuid.uuid4().hex, username, name, scopes, now, expires)
         await self._tokens.add(record, _hash(secret))
         return secret, record
 

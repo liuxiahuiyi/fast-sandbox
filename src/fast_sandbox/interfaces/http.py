@@ -8,6 +8,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from fast_sandbox.core.errors import PermissionDenied, SandboxError, Unauthenticated
+from fast_sandbox.core.identity import ALL_SCOPES
 from fast_sandbox.interfaces.context import Services
 from fast_sandbox.interfaces.mcp.server import PRINCIPAL_KEY
 
@@ -31,8 +32,8 @@ _SECURITY_HEADERS = [
 ]  # fmt: skip
 
 
-def error_response(error: SandboxError) -> JSONResponse:
-    headers = {"WWW-Authenticate": "Bearer"} if error.code == "UNAUTHENTICATED" else None
+def error_response(error: SandboxError, challenge: str = "Bearer") -> JSONResponse:
+    headers = {"WWW-Authenticate": challenge} if error.code == "UNAUTHENTICATED" else None
     return JSONResponse(
         {"error": error.code, "message": error.message},
         status_code=_STATUS.get(error.code, 400),
@@ -48,6 +49,13 @@ class Gateway:
         self.services = services
         public = urlsplit(services.public_url).hostname or ""
         self.hosts = {"localhost", "127.0.0.1", "::1", public}
+        # RFC 9728 3.1: the well-known prefix goes between the host and the path of the resource.
+        base = urlsplit(services.public_url)
+        self.metadata_path = f"/.well-known/oauth-protected-resource{base.path}/mcp"
+        self.challenge = "Bearer"
+        if services.platform_issuer:
+            url = f"{base.scheme}://{base.netloc}{self.metadata_path}"
+            self.challenge = f'Bearer resource_metadata="{url}"'
 
     def _check_source(self, scope: Scope) -> None:
         """Without authentication, stop other web sites from driving the server.
@@ -72,6 +80,16 @@ class Gateway:
                 message["headers"] = [*message.get("headers", []), *_SECURITY_HEADERS]
             await send(message)
 
+        if scope["path"] == self.metadata_path and self.services.platform_issuer:
+            metadata = {
+                "resource": f"{self.services.public_url}/mcp",
+                "authorization_servers": [self.services.platform_issuer],
+                "bearer_methods_supported": ["header"],
+                "scopes_supported": sorted(ALL_SCOPES),
+            }
+            await JSONResponse(metadata)(scope, receive, send_secured)
+            return
+
         anonymous = self.services.anonymous
         if anonymous:
             try:
@@ -88,6 +106,6 @@ class Gateway:
                     raise Unauthenticated("a Bearer credential is required")
                 scope[PRINCIPAL_KEY] = await self.services.bearer.authenticate(credential.strip())
             except SandboxError as error:
-                await error_response(error)(scope, receive, send_secured)
+                await error_response(error, self.challenge)(scope, receive, send_secured)
                 return
         await self.app(scope, receive, send_secured)

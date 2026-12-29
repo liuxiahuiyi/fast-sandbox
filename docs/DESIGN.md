@@ -139,23 +139,24 @@ UI 的登录由 `IdentityProvider` 端口实现，接口为：输入浏览器请
 |---|---|---|---|
 | UI（浏览器） | 登录适配器产生的会话 | 用户经登录适配器完成 IdP 登录 | 适配器返回 Principal，取 `user_claim` 作为 username |
 | 个人 agent | 个人访问令牌（PAT） | 用户登录 UI 后生成，只显示一次 | PAT 绑定的 username |
-| 多租户 agent 平台 | 平台签名的 JWT | 平台用自己的私钥签发，每次请求或短期缓存 | JWT 的 `sub` |
+| 多租户 agent 平台 | 平台签名的 JWT | 平台用自己的私钥签发，每次请求或短期缓存 | JWT 中 `auth.platform_user_claim` 指定的 claim（默认 `sub`） |
 
 **PAT 规则**：
 
 - 格式：`fsb_` 加 32 字节随机数的 base64url 编码。
 - 存储：只存 SHA-256 哈希，不存明文。
-- 有效期：默认 90 天，最长 365 天。可随时撤销。
+- 有效期：默认 90 天，最长 365 天；`auth.pat_allow_never = true`（默认 `false`）时可选永不过期（`expires_days: null`，存为 9999-12-31）。关闭该项只阻止新建，已有的永久令牌需撤销。可随时撤销。
 - 每个用户可以有多个 PAT，每个 PAT 有名称和 scope。
 - PAT 不能用来管理 PAT。创建、撤销 PAT 只能通过 UI 的登录会话完成。
 
 **平台 JWT 规则**：
 
 - `iss`：平台的 issuer 名，必须等于 `auth.platform_issuer`。
-- `sub`：username，与 UI 登录得到的值一致。
+- username：取 `auth.platform_user_claim`（默认 `sub`）。可以是列表，使用令牌中第一个存在的 claim；存在但不可用则拒绝，不回退。
 - `aud`：本服务的 MCP 地址。
-- `act`：调用的平台 client 标识，用于审计。
-- `exp`：不超过 5 分钟。
+- 调用方标识：取 `auth.platform_actor_claim`（默认 `act`，见 RFC 8693），用于审计。用 `sub` 表示 agent 的平台设为 `sub`。
+- `exp`：不超过 `auth.platform_max_lifetime` 秒（默认 300）。
+- `scope`：有该 claim 时用它；没有时用 `auth.platform_default_scopes`（默认空，即无权限）。
 - 签名：平台私钥签名，本服务通过 `auth.platform_jwks` 验签。
 
 ### 5.3 Bearer 凭据校验
@@ -169,7 +170,7 @@ UI 的登录由 `IdentityProvider` 端口实现，接口为：输入浏览器请
    - 签名由 `auth.platform_jwks` 中对应 `kid` 的公钥验证。
    - `aud` 必须等于本服务的 MCP 地址。
    - `exp`、`nbf` 有效，时钟偏差允许 60 秒。
-   - 取 `sub` 得到 username。
+   - 取 `auth.platform_user_claim`（默认 `sub`）得到 username。
 3. 两种都不是：返回 401。
 
 工具参数中不允许出现身份字段。
@@ -184,7 +185,7 @@ UI 的登录由 `IdentityProvider` 端口实现，接口为：输入浏览器请
 
 - UI 的登录会话拥有全部 scope。
 - PAT 的 scope 在创建时选择，默认只有 `files.read` 和 `files.write`。
-- 平台 JWT 的 scope 由平台在 `scope` 声明中给出，服务端只接受其中属于上表的值。
+- 平台 JWT 的 scope 由平台在 `scope` 声明中给出，服务端只接受其中属于上表的值；没有该声明时使用 `auth.platform_default_scopes`。
 
 ### 5.4.1 关闭认证（仅开发用）
 
@@ -742,7 +743,7 @@ pasta --config-net --ipv4-only --no-map-gw --quiet \
 
 ### 9.3 错误分层
 
-- 认证失败：HTTP 401 与 `WWW-Authenticate: Bearer`。没有授权服务器，因此不提供 RFC 9728 元数据端点。
+- 认证失败：HTTP 401 与 `WWW-Authenticate: Bearer`。配置了 `auth.platform_issuer` 时，提供 RFC 9728 元数据（`/.well-known/oauth-protected-resource/mcp`），401 带 `resource_metadata`；否则只返回 `Bearer`。
 - scope 不足：HTTP 403。
 - 工具执行错误：HTTP 200 加 `isError: true`。协议层错误使用 JSON-RPC error。
 
@@ -762,6 +763,11 @@ public_url = "https://sandbox.example.com"    # 资源元数据与 audience 的�
 [auth]
 platform_issuer = "agent-platform"                                # 平台 JWT 的 iss，必须一致
 platform_jwks = "https://agent-platform.example.com/.well-known/jwks.json"   # 平台签名公钥
+# platform_user_claim = "sub"                 # 用户身份所在的 claim，可为列表，如 ["sender_sub", "sub"]
+# platform_max_lifetime = 300                 # 秒，令牌有效期上限
+# platform_default_scopes = []                # 令牌没有 scope claim 时使用的权限
+# platform_actor_claim = "act"                # 审计中调用方 agent 所在的 claim
+# pat_allow_never = false                     # 是否允许创建永不过期的访问令牌
 user_claim = "preferred_username"                            # 登录结果中作为 username 的字段
 admins = []                                                  # 可上传到共享目录的用户名
 

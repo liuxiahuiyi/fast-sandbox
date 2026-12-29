@@ -51,8 +51,6 @@ Or in `~/.config/opencode/opencode.json`:
 }
 ```
 
-The OpenCode forms are for version 1.x; later versions may use a different configuration layout.
-
 **Trae CLI**
 
 ```sh
@@ -61,9 +59,24 @@ trae-cli mcp add-json sandbox '{"type":"http","url":"https://sandbox.example.com
 
 ### Platform tokens
 
-A platform JWT needs `iss` = `auth.platform_issuer`, `aud` = `<public_url>/mcp`, `sub` = the
-user name, `exp` at most 5 minutes ahead, `scope`, and an RS256 or ES256 signature. An
-optional `act` names the calling agent.
+A platform JWT needs `iss` = `auth.platform_issuer`, `aud` = `<public_url>/mcp` (an array is fine),
+a user claim named by `auth.platform_user_claim` (default `sub`), and an RS256 or ES256 signature.
+`exp` may be at most `auth.platform_max_lifetime` seconds ahead (default 300). `scope` is read from
+the token, or `auth.platform_default_scopes` is used when it is absent. The calling agent is
+read for the audit log from `auth.platform_actor_claim` (default `act`, RFC 8693). When a platform is configured, `/mcp` publishes protected resource metadata
+(RFC 9728) and names it in the `WWW-Authenticate` header of a 401.
+
+For a platform whose tokens last a day, carry no `scope` and name the person in `sender_sub`:
+
+```toml
+[auth]
+platform_issuer = "https://idp.example.com"
+platform_jwks = "https://idp.example.com/.well-known/jwks"   # jwks_uri of the issuer
+platform_user_claim = ["sender_sub", "sub"]   # the person; unattended agents only have sub
+platform_actor_claim = "sub"                  # the agent, kept in the audit log
+platform_max_lifetime = 86400
+platform_default_scopes = ["sandbox:files.read", "sandbox:files.write", "sandbox:execute"]
+```
 
 ## Priority over local tools
 

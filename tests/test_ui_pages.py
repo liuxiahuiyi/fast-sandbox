@@ -443,3 +443,25 @@ def test_login_page_logout_and_expired_session(start: Start) -> None:
     page.locator("#refresh").click()
     expect(login).to_be_visible()
     expect(page.locator("#files")).to_be_hidden()
+
+
+def test_never_expiring_tokens_are_not_offered_by_default(start: Start) -> None:
+    ui, _ = start()
+    ready(ui)
+    ui.page.locator('[data-view="tokens"]').click()
+    expect(ui.page.locator("#token-days")).to_be_visible()
+    expect(ui.page.locator("#token-forever")).to_be_hidden()
+
+
+def test_token_that_never_expires(start: Start) -> None:
+    ui, _ = start(auth={"disabled": True, "pat_allow_never": True})
+    ready(ui)
+    page = ui.page
+    page.locator('[data-view="tokens"]').click()
+    page.fill('#token-form input[name="name"]', "forever")
+    page.check("#token-forever")
+    expect(page.locator("#token-days")).to_be_disabled()
+    page.locator("#token-form button").click()
+    expect(page.locator("#token-list tr", has_text="forever")).to_contain_text("永不过期")
+    page.uncheck("#token-forever")
+    expect(page.locator("#token-days")).to_be_enabled()

@@ -26,3 +26,4 @@ class Services:
     public_url: str
     upload_max_bytes: int
     anonymous: Principal | None = None  # set when authentication is disabled
+    platform_issuer: str | None = None  # set when agent platform tokens are accepted
