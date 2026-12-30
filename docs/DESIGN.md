@@ -1102,22 +1102,59 @@ fast-sandbox/
 ├── scripts/
 │   └── verify_sandbox.py     # 在 Linux 上验证挂载与资源限制行为
 ├── src/fast_sandbox/
-│   ├── __main__.py
-│   ├── app.py                # 组合根：唯一引用 adapters 的模块
+│   ├── app/                  # 组合根：唯一引用 adapters 的包
+│   │   ├── server.py         # 装配服务端
+│   │   ├── identity.py       # 按配置选择认证方式
+│   │   ├── storage.py        # 数据目录
+│   │   └── commands.py       # 本地命令行用到的操作
 │   ├── cli/                  # serve / check-env / token / project / skills
 │   ├── config/               # 配置模型与加载
 │   ├── core/                 # 纯领域规则：主体、租户名、路径与保留名、skill 校验
 │   ├── ports/                # 认证、执行器、文件存储、仓储、审计等接口
-│   ├── services/             # 用例：files、execute、skills、tenancy、tokens
-│   ├── adapters/             # auth/、storage/、sandbox/（bwrap、cgroup、seccomp）、audit/
-│   └── interfaces/           # mcp/、web/（含 static/）
+│   ├── services/             # 用例
+│   │   ├── workspace.py      # 各服务访问租户文件的公共入口：视图、项目门、租户锁、读名额
+│   │   ├── usage.py          # 配额与用量缓存
+│   │   ├── files.py          # 单个文件和目录的读写
+│   │   ├── search.py         # glob、grep
+│   │   ├── tree.py           # 整个文件夹的上传和删除
+│   │   ├── execution.py      # execute 与挂载占位
+│   │   ├── projects.py       # 项目与成员
+│   │   └── ...               # gate、view、tenancy、skills、replace、maintenance 等
+│   ├── adapters/             # auth/、filesystem/、storage/、sandbox/、audit/
+│   └── interfaces/
+│       ├── asgi.py           # 装配 MCP、网页接口和静态页面
+│       ├── http.py           # 外层中间件：认证、安全响应头、错误转换
+│       ├── mcp/              # server.py、按类别分组的工具、请求体限制
+│       └── web/              # api.py 是路由表，其余按主题分模块；static/
 └── tests/
-    ├── unit/
-    ├── security/             # 路径 jail、逃逸回归
-    └── integration/          # 需要 Linux + bwrap
+    ├── support/              # 多个测试文件共用的辅助代码
+    ├── conftest.py           # 配置、测试服务器和浏览器
+    └── test_*.py             # 按模块划分
 ```
 
-### 16.2 威胁模型
+依赖方向向内：`core` 不引用项目内其他层，`services` 只用 `ports`，只有 `app/` 引用 `adapters`（由 import-linter 检查）。新增一类功能时，在 `services/` 加一个依赖 `Workspace` 的服务，在 `app/server.py` 装配，在 `interfaces/` 加对应的工具或接口模块。
+
+### 16.2 加锁顺序
+
+所有锁和名额都在进程内，所以服务只能单进程部署。同一条路径按下表从左到右获取，新代码不要反过来。
+
+| 操作 | 顺序 |
+|---|---|
+| 读（`ls`、`read` 等） | 租户读名额 → 项目门 |
+| 搜索 | 租户搜索名额 → 租户读名额 → 全局搜索名额 → 项目门 |
+| 写、删单个文件 | 租户锁 → 项目门 |
+| 删除文件夹（网页） | 租户锁 → 项目门 → 共享内容锁（仅删共享内容时） |
+| 上传文件夹 | 该租户的上传锁 → 解压名额 → 租户锁或共享内容锁 → 项目门 |
+| execute | 项目门 → 租户命令名额 → 全局命令名额 → 该租户的挂载锁 |
+| 删除被遮住的内容 | 该租户的挂载锁 → 租户锁 → 项目门 |
+| 修改项目和成员 | 项目服务锁 → 关闭项目门 |
+| `/mcp` 大请求体 | 租户大请求名额 → 全局大请求名额，之后才进入上面各行 |
+
+- 项目门（`services/gate.py`）只计数，不等待：关闭时若有操作在进行就直接报错，因此不会参与死锁。
+- 共享 skill 缓存的线程锁（`services/skills.py`）和 JWKS 缓存锁在最内层，持有期间不取其他锁。
+- 上传文件夹等租户锁超过 0.5 秒时先释放解压名额再等，避免占着全局名额。
+
+### 16.3 威胁模型
 
 `docs/THREAT_MODEL.md` 列出：
 
@@ -1125,7 +1162,7 @@ fast-sandbox/
 - 资产：租户数据、宿主文件、服务凭据、共享目录。
 - 不防护的内容：内核漏洞导致的逃逸、bwrap 漏洞、侧信道、同一租户内部的互相访问。
 
-### 16.3 许可证
+### 16.4 许可证
 
 Apache-2.0，与仓库中已有的 `LICENSE` 一致。bubblewrap 为 LGPL-2.0-or-later，本项目以子进程方式调用其可执行文件，不链接其库。NOTICE 中列出该运行时依赖。
 

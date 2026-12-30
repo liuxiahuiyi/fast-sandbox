@@ -11,7 +11,8 @@ uv run pytest --cov
 `tests/test_ui.py` and `tests/test_ui_pages.py` drive the web page in Google Chrome and are skipped without it.
 
 Dependencies point inwards: `core` imports nothing else from the project, `services` use
-`ports`, and only `app.py` wires `adapters` to them.
+`ports`, and only the `app` package wires `adapters` to them. The layout and the order in which
+locks are taken are in section 16 of [the design](docs/DESIGN.md).
 
 Changes to path handling, mounts or authentication need a test that fails without them.
 `scripts/verify_sandbox.py` checks the mount layout on a real Linux host or container.
