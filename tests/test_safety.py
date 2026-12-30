@@ -23,7 +23,7 @@ import pytest
 
 from fast_sandbox.adapters.filesystem import jail
 from fast_sandbox.adapters.storage.sql import SqlTokens, create_database, create_tables
-from fast_sandbox.app import create_application, remove_stale_uploads
+from fast_sandbox.app import create_application
 from fast_sandbox.core import errors
 from fast_sandbox.core.identity import ALL_SCOPES, SCOPE_READ
 from fast_sandbox.core.paths import ASIDE_PREFIX, TEMP_PREFIX
@@ -32,8 +32,9 @@ from fast_sandbox.services import authentication
 from fast_sandbox.services import replace as swapping
 from fast_sandbox.services import tree as tree_module
 from fast_sandbox.services.authentication import TokenService
+from fast_sandbox.services.maintenance import remove_stale_uploads
 from fast_sandbox.services.view import TenantView
-from tests.conftest import Server, free_port, make_config, project_dir, serve
+from tests.conftest import Server, data_roots, free_port, make_config, project_dir, serve
 from tests.test_files import ALICE, build, search_of
 from tests.test_projects import User
 from tests.test_races import Held
@@ -197,7 +198,7 @@ def test_a_folder_set_aside_by_a_killed_server_is_given_back(tmp_path: Path, tak
     os.utime(aside, (0, 0))  # as old as the folder it was
     if taken:
         (root / "proj").mkdir()
-    remove_stale_uploads(config)
+    remove_stale_uploads(data_roots(config))
     assert not aside.exists()
     (found,) = root.glob("proj.original-*") if taken else [root / "proj"]
     assert (found / "original.txt").read_text() == "precious"
@@ -215,7 +216,7 @@ def test_a_folder_that_cannot_be_given_back_is_left(
         raise OSError("read-only")
 
     monkeypatch.setattr(os, "rename", refuse)
-    remove_stale_uploads(config)
+    remove_stale_uploads(data_roots(config))
     assert aside.exists() and "cannot restore" in caplog.text
 
 

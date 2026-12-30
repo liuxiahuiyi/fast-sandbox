@@ -43,7 +43,7 @@ def plugin(monkeypatch: pytest.MonkeyPatch, seen: dict[str, Any]) -> None:
 
         return build
 
-    monkeypatch.setattr(app, "entry_points", lambda **kw: [SimpleNamespace(load=load)])
+    monkeypatch.setattr(app.identity, "entry_points", lambda **kw: [SimpleNamespace(load=load)])
 
 
 def test_redirect_login_through_a_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -80,7 +80,7 @@ def test_the_client_secret_is_read_from_its_file(
 ) -> None:
     (tmp_path / "secret").write_text("  s3cret\n")
     built: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(app, "OidcProvider", lambda *args: built.append(args))
+    monkeypatch.setattr(app.identity, "OidcProvider", lambda *args: built.append(args))
     ui: dict[str, object] = {
         "login": "oidc",
         "oidc_issuer": "https://idp.invalid",

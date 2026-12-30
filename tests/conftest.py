@@ -47,6 +47,11 @@ def home_dir(base: Path, tenant: str = "alice") -> Path:
     return base / "home" / "tenants" / tenant
 
 
+def data_roots(config: Config) -> tuple[Path, Path]:
+    """The two data directories, as the maintenance at startup takes them."""
+    return config.tenancy.workspace_root, config.tenancy.tenant_home_root
+
+
 def add_project(
     config: Config, name: str, *, auto_join: bool = True, members: dict[str, str] | None = None
 ) -> None:

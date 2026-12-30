@@ -12,6 +12,8 @@ import pytest
 
 from fast_sandbox import app, cli
 from fast_sandbox.config import ConfigError, load_config
+from fast_sandbox.services.maintenance import remove_stale_uploads
+from tests.conftest import data_roots
 
 
 def toml(base: Path, extra: str = "", url: str | None = None) -> Path:
@@ -168,7 +170,7 @@ def test_data_directories_must_be_writable(tmp_path: Path) -> None:
 
 
 def test_startup_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(app, "service_home", lambda: "/tmp/svc")
+    monkeypatch.setattr(app.storage, "service_home", lambda: "/tmp/svc")
     with pytest.raises(ConfigError, match="collides"):
         app.create_application(load_config(toml(tmp_path)))
     monkeypatch.undo()
@@ -192,7 +194,7 @@ def test_stale_uploads_are_removed_at_startup(tmp_path: Path) -> None:
         path.write_text("x")
     for path in (old, user, shared):
         os.utime(path, (0, 0))
-    app.remove_stale_uploads(load_config(toml(tmp_path)))
+    remove_stale_uploads(data_roots(load_config(toml(tmp_path))))
     assert not old.exists() and not shared.exists() and fresh.exists() and user.exists()
 
 

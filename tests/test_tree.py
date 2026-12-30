@@ -17,7 +17,7 @@ from fast_sandbox.core import errors
 from fast_sandbox.core.identity import SCOPE_READ
 from fast_sandbox.services.archive import MAX_ENTRIES, read_zip
 from fast_sandbox.services.files import FileService
-from tests.conftest import SKILL, Server, free_port, make_config, serve
+from tests.conftest import SKILL, Server, data_roots, free_port, make_config, serve
 from tests.test_server import session, token
 
 
@@ -346,7 +346,7 @@ def test_service_is_typed(server: Server) -> None:
 
 
 def test_stale_staging_folders_are_removed(tmp_path: Path) -> None:
-    from fast_sandbox.app import remove_stale_uploads
+    from fast_sandbox.services.maintenance import remove_stale_uploads
 
     config = make_config(tmp_path)
     assert config.tenancy.workspace_root / "demo" / "shared"
@@ -359,7 +359,7 @@ def test_stale_staging_folders_are_removed(tmp_path: Path) -> None:
         os.utime(folder, (0, 0))
     fresh = config.tenancy.workspace_root / "demo" / "shared" / ".fs-tmp-new"
     fresh.mkdir()
-    remove_stale_uploads(config)
+    remove_stale_uploads(data_roots(config))
     assert not any(f.exists() for f in stale) and fresh.exists()
 
 
