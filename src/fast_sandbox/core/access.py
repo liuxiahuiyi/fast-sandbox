@@ -22,12 +22,11 @@ from fast_sandbox.core.errors import (
     SkillInvalid,
     SkillLayout,
 )
-from fast_sandbox.core.paths import RESERVED_NAMES, TEMP_PREFIX
+from fast_sandbox.core.paths import RESERVED_NAMES, TEMP_PREFIX, Parts
 
 SKILLS = "skills"
 SHARED = "shared"
 TMP = "tmp"
-Parts = tuple[str, ...]
 
 
 class Source(Enum):

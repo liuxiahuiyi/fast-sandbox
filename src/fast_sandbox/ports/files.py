@@ -6,8 +6,9 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import BinaryIO, Literal, Protocol
 
+from fast_sandbox.core.paths import Parts as Parts  # part of this port
+
 Kind = Literal["file", "dir", "symlink", "other"]
-Parts = tuple[str, ...]
 
 
 @dataclass(frozen=True)

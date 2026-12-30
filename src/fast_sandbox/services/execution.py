@@ -26,6 +26,7 @@ from fast_sandbox.core.paths import join, printable, split
 from fast_sandbox.ports.files import Entry, FileTree, Parts
 from fast_sandbox.ports.sandbox import ExecResult, Mounts, Sandbox
 from fast_sandbox.ports.storage import Placeholder, PlaceholderRepository
+from fast_sandbox.services.concurrency import acquire_within
 from fast_sandbox.services.view import TenantView
 from fast_sandbox.services.workspace import Workspace
 
@@ -101,10 +102,8 @@ class ExecutionService:
         held: list[asyncio.Semaphore] = []
         try:
             try:
-                async with asyncio.timeout(QUEUE_SECONDS):
-                    for semaphore in (self._per_tenant[tenant], self._global):
-                        await semaphore.acquire()
-                        held.append(semaphore)
+                places = (self._per_tenant[tenant], self._global)
+                await acquire_within(QUEUE_SECONDS, places, held)
             except TimeoutError:
                 raise QuotaExceeded("too many commands are running; try again later") from None
             yield

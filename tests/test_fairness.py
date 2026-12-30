@@ -28,7 +28,7 @@ from fast_sandbox.core.paths import MAX_DEPTH
 from fast_sandbox.services import search as search_module
 from fast_sandbox.services import skills as skills_module
 from fast_sandbox.services import workspace as workspace_module
-from fast_sandbox.services.threads import run_to_completion
+from fast_sandbox.services.concurrency import run_to_completion
 from fast_sandbox.services.view import TenantView
 from tests.conftest import PROXY_KEY, Server, free_port, make_config, project_dir, serve
 from tests.test_files import ALICE, build

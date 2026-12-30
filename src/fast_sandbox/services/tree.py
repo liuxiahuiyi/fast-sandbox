@@ -27,9 +27,9 @@ from fast_sandbox.core.identity import SCOPE_WRITE, Principal
 from fast_sandbox.core.paths import MAX_DEPTH, TEMP_PREFIX, join, split
 from fast_sandbox.ports.files import FileTree, Parts
 from fast_sandbox.services.archive import Archive, read_zip
+from fast_sandbox.services.concurrency import run_to_completion
 from fast_sandbox.services.replace import discard, swap
 from fast_sandbox.services.skills import validate_skill_md
-from fast_sandbox.services.threads import run_to_completion
 from fast_sandbox.services.view import TenantView
 from fast_sandbox.services.workspace import Workspace
 

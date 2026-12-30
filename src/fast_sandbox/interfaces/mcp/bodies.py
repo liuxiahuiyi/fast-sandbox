@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator
 from starlette.types import Message, Receive
 
 from fast_sandbox.core.errors import InvalidArgument, QuotaExceeded, TooLarge
+from fast_sandbox.services.concurrency import acquire_within
 
 LARGE_BYTES = 1024 * 1024
 LARGE_PER_TENANT = 2
@@ -125,8 +126,6 @@ class Bodies:
 
     async def _acquire(self, semaphore: asyncio.Semaphore, held: list[asyncio.Semaphore]) -> None:
         try:
-            async with asyncio.timeout(WAIT_SECONDS):
-                await semaphore.acquire()
+            await acquire_within(WAIT_SECONDS, (semaphore,), held)
         except TimeoutError:
             raise QuotaExceeded("too many large requests are being handled; try again") from None
-        held.append(semaphore)

@@ -11,10 +11,10 @@ from typing import TypeVar
 
 from fast_sandbox.core.identity import SCOPE_READ, SCOPE_WRITE, Principal
 from fast_sandbox.core.paths import join
+from fast_sandbox.services.concurrency import run_to_completion
 from fast_sandbox.services.gate import ProjectGate
 from fast_sandbox.services.replace import Leftovers
 from fast_sandbox.services.tenancy import Layout
-from fast_sandbox.services.threads import run_to_completion
 from fast_sandbox.services.usage import Usage
 from fast_sandbox.services.view import TenantView
 

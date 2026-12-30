@@ -6,7 +6,7 @@ import contextlib
 import hashlib
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from typing import BinaryIO, TypeVar
+from typing import BinaryIO
 
 from fast_sandbox.core import skills as skill_rules
 from fast_sandbox.core.access import SKILLS
@@ -29,9 +29,7 @@ from fast_sandbox.services.skills import check_skill, validate_skill_md
 from fast_sandbox.services.view import TenantView
 from fast_sandbox.services.workspace import Workspace
 
-T = TypeVar("T")
 MAX_LIST_ENTRIES = 5000
-MAX_LINE_CHARS = 2000
 
 
 @dataclass(frozen=True)
@@ -103,10 +101,7 @@ class FileService:
         parts = split(path)
 
         def work(view: TenantView) -> Page:
-            with view.open_read(parts) as handle:
-                data = handle.read(self.read_max_bytes + 1)
-            if len(data) > self.read_max_bytes:
-                raise TooLarge(f"file is larger than {self.read_max_bytes} bytes")
+            data = self._content(view, parts)
             text = None if b"\0" in data else _decode(data)
             if text is None:
                 return Page("", 0, 0, True, len(data))

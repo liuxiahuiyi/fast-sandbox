@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import IO
 
 from fast_sandbox.core.errors import InvalidArgument, PathEscape, TooLarge
-from fast_sandbox.core.paths import split
+from fast_sandbox.core.paths import Parts, split
 
 MAX_ENTRIES = 2000
 # Ignored entries (.git and the like) do not count as entries but are listed in the directory.
@@ -22,7 +22,6 @@ MAX_DIRECTORY_BYTES = 2 * 1024 * 1024
 # What may be read besides the directory: the search for its end record (a comment of 64 KiB).
 END_RECORD_BYTES = 128 * 1024
 _IGNORED = {".git", "__MACOSX", ".DS_Store"}
-Parts = tuple[str, ...]
 
 
 CHUNK = 64 * 1024

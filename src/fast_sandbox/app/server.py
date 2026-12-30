@@ -124,7 +124,7 @@ def create_application(config: Config) -> Application:
         audit=audit,
         provider=identity_provider(config),
         public_url=public_url,
-        upload_max_bytes=limits.upload_mb * 1024 * 1024,
+        upload_max_bytes=limits.upload_mb * mb,
         anonymous=anonymous,
         platform_issuer=auth.platform_issuer if platform else None,
     )
