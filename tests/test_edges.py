@@ -20,11 +20,11 @@ from fast_sandbox.adapters.auth.platform_jwt import PlatformJwtVerifier
 from fast_sandbox.adapters.auth.proxy_jwt import ProxyJwtProvider
 from fast_sandbox.core import errors
 from fast_sandbox.core.globbing import Glob
-from fast_sandbox.services import files as files_module
+from fast_sandbox.services import search as search_module
 from fast_sandbox.services.files import FileService
 from fast_sandbox.services.skills import validate_skill_md
 from tests.conftest import PROXY_KEY, Server, make_config
-from tests.test_files import ALICE, build, run
+from tests.test_files import ALICE, build, run, search_of
 from tests.test_server import mcp_calls, session, token
 
 
@@ -72,7 +72,11 @@ def test_errors(
     files: FileService, operation: str, args: tuple[Any, ...], error: type[Exception]
 ) -> None:
     with pytest.raises(error):
-        run(getattr(files, operation)(ALICE, *args))
+        run(
+            getattr(search_of(files) if operation in ("glob", "grep") else files, operation)(
+                ALICE, *args
+            )
+        )
 
 
 def test_sizes_at_the_limit_and_leftovers(files: FileService, tmp_path: Path) -> None:
@@ -94,20 +98,20 @@ def test_empty_binary_and_unicode_files(files: FileService) -> None:
     with pytest.raises(errors.InvalidArgument):
         run(files.edit(ALICE, "/blob", "a", "c"))
     run(files.write(ALICE, "/目录/文件 名.txt", ["内容".encode()]))
-    assert run(files.glob(ALICE, "**/*.txt", "/目录")).paths == ["/目录/文件 名.txt"]
+    assert run(search_of(files).glob(ALICE, "**/*.txt", "/目录")).paths == ["/目录/文件 名.txt"]
 
 
 def test_grep_options_and_truncation(files: FileService, monkeypatch: pytest.MonkeyPatch) -> None:
     run(files.write(ALICE, "/d/code.py", [b"Hello.*\nhello\n"]))
-    assert len(run(files.grep(ALICE, "hello", "/d")).matches) == 1
-    assert len(run(files.grep(ALICE, "hello", "/d", ignore_case=True)).matches) == 2
-    assert len(run(files.grep(ALICE, ".*", "/d")).matches) == 1  # literal, not a regex
-    assert run(files.grep(ALICE, "x", glob="*.py")).matches == []
-    assert run(files.grep(ALICE, "hello", "/d/code.py")).matches[0].line == 2
-    monkeypatch.setattr(files_module, "MAX_GREP_MATCHES", 1)
-    assert run(files.grep(ALICE, "ello", "/d")).truncated
-    monkeypatch.setattr(files_module, "GREP_SECONDS", -1.0)
-    assert run(files.grep(ALICE, "ello")).truncated
+    assert len(run(search_of(files).grep(ALICE, "hello", "/d")).matches) == 1
+    assert len(run(search_of(files).grep(ALICE, "hello", "/d", ignore_case=True)).matches) == 2
+    assert len(run(search_of(files).grep(ALICE, ".*", "/d")).matches) == 1  # literal, not a regex
+    assert run(search_of(files).grep(ALICE, "x", glob="*.py")).matches == []
+    assert run(search_of(files).grep(ALICE, "hello", "/d/code.py")).matches[0].line == 2
+    monkeypatch.setattr(search_module, "MAX_GREP_MATCHES", 1)
+    assert run(search_of(files).grep(ALICE, "ello", "/d")).truncated
+    monkeypatch.setattr(search_module, "GREP_SECONDS", -1.0)
+    assert run(search_of(files).grep(ALICE, "ello")).truncated
 
 
 @pytest.mark.parametrize(
@@ -410,7 +414,7 @@ def test_names_that_are_not_utf8_can_be_listed(
 
     monkeypatch.setattr(LocalTree, "listdir", listdir)
     names = [item.path for item in run(files.ls(ALICE, "/d"))]
-    found = run(files.glob(ALICE, "bad*", "/d")).paths
+    found = run(search_of(files).glob(ALICE, "bad*", "/d")).paths
     assert "/d/bad\ufffd" in names and found == ["/d/bad\ufffd"]
     json.dumps(names, ensure_ascii=False).encode()
 

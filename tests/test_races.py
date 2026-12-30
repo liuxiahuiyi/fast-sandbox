@@ -113,7 +113,7 @@ def test_a_held_request_does_not_reach_a_new_project_of_the_same_name(server: Se
 def test_the_gate_checks_every_time(tmp_path: Path) -> None:
     async def scenario() -> None:
         h = Harness(tmp_path, max_per_tenant=1)
-        gate = h.files.gate
+        gate = h.files.workspace.gate
         stale = replace(ALICE, project_id=1)  # an earlier project of this name
         for attempt in (gate.check(stale), h.service.execute(stale, "true")):
             with pytest.raises(errors.NotFound):
@@ -142,7 +142,7 @@ def test_a_queued_command_is_checked_again_before_it_runs(
         async def removed(who: Principal) -> Principal:
             raise errors.NotFound("no such project")
 
-        monkeypatch.setattr(h.files.gate, "check", removed)
+        monkeypatch.setattr(h.files.workspace.gate, "check", removed)
         h.sandbox.release.set()
         await first
         with pytest.raises(errors.NotFound):
@@ -213,7 +213,7 @@ def test_a_failed_deletion_leaves_the_project_as_it_was(
     alice = User(server, "alice")
     alice.create("alpha")
     alice.put("alpha", "/keep.txt")
-    layout = server.application.services.files._layout
+    layout = server.application.services.files.workspace._layout
 
     def refuse(project: str, name: str) -> None:
         raise errors.Conflict("disk says no")
@@ -243,7 +243,7 @@ def test_what_cannot_be_erased_is_erased_at_the_next_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     files = build(tmp_path)
-    layout = files._layout
+    layout = files.workspace._layout
     write(tmp_path / "workspace" / "gone" / "shared" / "f", "x")
     layout.detach_project("gone", "gone-1")
     layout.detach_project("gone", "gone-2")  # repeating it is harmless
@@ -289,7 +289,7 @@ def test_deletions_wait_only_for_the_same_shared_content(server: Server) -> None
 def test_shared_skills_are_read_once_for_concurrent_callers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    catalog = build(tmp_path).view("demo", "alice").catalog
+    catalog = build(tmp_path).workspace.view("demo", "alice").catalog
     reads: list[str] = []
     check = skills_module.check_skill
 
@@ -340,8 +340,8 @@ def test_shared_skills_are_read_once_for_concurrent_callers(
 def test_the_number_of_files_and_folders_is_limited(tmp_path: Path) -> None:
     async def scenario() -> None:
         files = build(tmp_path)
-        _, existing = files.view("demo", "alice").own.usage()  # the mount points
-        files._max_files = existing + 3
+        _, existing = files.workspace.view("demo", "alice").own.usage()  # the mount points
+        files.workspace.usage.max_files = existing + 3
         await files.write(ALICE, "/a", [b""])
         await files.mkdir(ALICE, "/d")
         await files.write(ALICE, "/d/b", [b""])  # the third and last
@@ -350,7 +350,7 @@ def test_the_number_of_files_and_folders_is_limited(tmp_path: Path) -> None:
         with pytest.raises(errors.QuotaExceeded):
             await files.mkdir(ALICE, "/e")
         await files.write(ALICE, "/a", [b"changed"])  # overwriting adds nothing
-        files._max_files = existing + 5
+        files.workspace.usage.max_files = existing + 5
         await files.write(ALICE, "/p/q", [b""])  # the implicit folder counts as well
         with pytest.raises(errors.QuotaExceeded):
             await files.write(ALICE, "/c", [b""])
@@ -363,8 +363,8 @@ def test_a_folder_upload_counts_everything_in_it(server: Server, room: int, stat
     alice = User(server, "alice")
     alice.names("demo")  # creates the tree
     service = server.application.services.files
-    _, existing = service.view("demo", "alice").own.usage()
-    service._max_files = existing + room
+    _, existing = service.workspace.view("demo", "alice").own.usage()
+    service.workspace.usage.max_files = existing + room
     files = {"box/a": "", "box/b": ""}  # the folder and two files
     answer = alice.upload("demo", "/", files, "personal")
     assert answer.status_code == status, answer.text
@@ -389,7 +389,7 @@ def test_the_file_limit_setting(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="max_files"):
             make_config(tmp_path, limits={"max_files": invalid})
     application = create_application(make_config(tmp_path, limits={"max_files": 7}))
-    assert application.services.files._max_files == 7
+    assert application.services.files.workspace.usage.max_files == 7
     asyncio.run(application.close())
 
 
@@ -407,7 +407,7 @@ def test_usage_survives_being_dropped_by_another_thread(tmp_path: Path) -> None:
     class Chunks(io.BytesIO):
         def __iter__(self) -> Iterator[bytes]:
             yield b"x"
-            files.invalidate_usage("alice")
+            files.workspace.usage.invalidate("alice")
 
     asyncio.run(files.write(ALICE, "/f", Chunks()))
-    assert "alice" not in files._usage
+    assert "alice" not in files.workspace.usage._usage

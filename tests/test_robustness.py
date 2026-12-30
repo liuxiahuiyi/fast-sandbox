@@ -35,6 +35,7 @@ from fast_sandbox.core.identity import ALL_SCOPES, SCOPE_READ, Principal
 from fast_sandbox.core.paths import TEMP_PREFIX
 from fast_sandbox.services import archive
 from tests.conftest import Server, free_port, make_config, serve, write
+from tests.test_files import search_of
 
 ALICE = Principal("alice", "alice", ALL_SCOPES, "ui", project="demo")
 needs_permissions = pytest.mark.skipif(os.getuid() == 0, reason="root ignores file permissions")
@@ -214,14 +215,14 @@ def test_write_succeeds_when_a_command_ends_during_it(
     app: Application, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     files = app.services.files
-    used = files._used
+    used = files.workspace.usage.used
 
     def then_a_command_ends(*args: Any) -> tuple[int, int]:
         value = used(*args)
-        files.invalidate_usage("alice")
+        files.workspace.usage.invalidate("alice")
         return value
 
-    monkeypatch.setattr(files, "_used", then_a_command_ends)
+    monkeypatch.setattr(files.workspace.usage, "used", then_a_command_ends)
     asyncio.run(files.write(ALICE, "/f", [b"x"]))
     assert (tenant(tmp_path) / "f").read_bytes() == b"x"
 
@@ -231,11 +232,11 @@ def test_a_scan_overtaken_by_a_command_is_not_cached(app: Application) -> None:
 
     class Tree:
         def usage(self) -> tuple[int, int]:
-            files.invalidate_usage("alice")  # the command ends while the tree is scanned
+            files.workspace.usage.invalidate("alice")  # the command ends while the tree is scanned
             return 5, 1
 
-    assert files._used("alice", "demo", Tree()) == (5, 1)  # type: ignore[arg-type]
-    assert "alice" not in files._usage
+    assert files.workspace.usage.used("alice", "demo", Tree()) == (5, 1)  # type: ignore[arg-type]
+    assert "alice" not in files.workspace.usage._usage
 
 
 # -- unusual permissions --------------------------------------------------------
@@ -250,15 +251,15 @@ def test_unreadable_directories(app: Application, tmp_path: Path, mode: int) -> 
     (tenant(tmp_path) / "locked").chmod(mode)
 
     async def check() -> None:
-        found = await files.grep(ALICE, "needle", "/")
+        found = await search_of(files).grep(ALICE, "needle", "/")
         assert [m.path for m in found.matches if "open" in m.path] == ["/open/a.txt"]
         assert found.truncated  # and it says the result is incomplete
-        globbed = await files.glob(ALICE, "**/*.txt")
+        globbed = await search_of(files).glob(ALICE, "**/*.txt")
         assert "/open/a.txt" in globbed.paths and globbed.truncated
         with pytest.raises(QuotaExceeded, match="cannot be read"):  # not counted as empty
             await files.write(ALICE, "/new", [b"x"])
         with pytest.raises(ReadOnly):
-            await files.glob(ALICE, "*", "/locked")
+            await search_of(files).glob(ALICE, "*", "/locked")
         await files.delete(ALICE, "/locked")
         await files.write(ALICE, "/new", [b"x"])
 

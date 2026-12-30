@@ -26,8 +26,8 @@ from fast_sandbox.core.paths import join, printable, split
 from fast_sandbox.ports.files import Entry, FileTree, Parts
 from fast_sandbox.ports.sandbox import ExecResult, Mounts, Sandbox
 from fast_sandbox.ports.storage import Placeholder, PlaceholderRepository
-from fast_sandbox.services.files import FileService
 from fast_sandbox.services.view import TenantView
+from fast_sandbox.services.workspace import Workspace
 
 MAX_TIMEOUT = 600
 QUEUE_SECONDS = 10.0
@@ -47,7 +47,7 @@ class Shadowed:
 class ExecutionService:
     def __init__(
         self,
-        files: FileService,
+        workspace: Workspace,
         sandbox: Sandbox,
         placeholders: PlaceholderRepository,
         *,
@@ -55,7 +55,7 @@ class ExecutionService:
         max_concurrency: int,
         max_per_tenant: int,
     ) -> None:
-        self._files = files
+        self._workspace = workspace
         self._sandbox = sandbox
         self._placeholders = placeholders
         self.default_timeout = default_timeout
@@ -84,8 +84,8 @@ class ExecutionService:
         directory = join(split(cwd))
         key = (who.tenant, who.project)
         # Held while the command waits for a slot too, so the project stays as it is.
-        async with self._files.gate.use(who), self._slot(who.tenant):
-            await self._files.gate.check(who)  # the wait for a slot may have been long
+        async with self._workspace.gate.use(who), self._slot(who.tenant):
+            await self._workspace.gate.check(who)  # the wait for a slot may have been long
             async with self._prepare[who.tenant]:
                 mounts = await self._prepare_mounts(who.project, who.tenant)
                 self._running[key] += 1
@@ -94,7 +94,7 @@ class ExecutionService:
                 return await self._sandbox.run(mounts, script, "/", seconds)
             finally:
                 self._running[key] -= 1
-                self._files.invalidate_usage(who.tenant)
+                self._workspace.usage.invalidate(who.tenant)
 
     @contextlib.asynccontextmanager
     async def _slot(self, tenant: str) -> AsyncIterator[None]:
@@ -113,7 +113,7 @@ class ExecutionService:
                 semaphore.release()
 
     async def _prepare_mounts(self, project: str, tenant: str) -> Mounts:
-        view = await asyncio.to_thread(self._files.view, project, tenant)
+        view = await asyncio.to_thread(self._workspace.view, project, tenant)
         catalog = view.catalog
         skill_names = sorted(await asyncio.to_thread(catalog.shared_skills, fresh=True))
         entries = await asyncio.to_thread(catalog.shared_home)
@@ -172,8 +172,8 @@ class ExecutionService:
 
     async def shadowed(self, who: Principal) -> list[Shadowed]:
         who.require(SCOPE_READ)
-        async with self._files.reading(who.tenant), self._files.gate.use(who):
-            view = await asyncio.to_thread(self._files.view, who.project, who.tenant)
+        async with self._workspace.reading(who.tenant), self._workspace.gate.use(who):
+            view = await asyncio.to_thread(self._workspace.view, who.project, who.tenant)
             return [item for item, _, _ in await self._find_shadowed(who, view)]
 
     async def delete_shadowed(self, who: Principal, path: str) -> None:
@@ -183,14 +183,14 @@ class ExecutionService:
         async with self._prepare[who.tenant]:  # no sandbox can get its mounts meanwhile
             if self._busy_tenant(who.tenant):
                 raise Conflict("wait until your running commands have finished")
-            async with self._files.lock(who.tenant), self._files.gate.use(who):
-                view = await asyncio.to_thread(self._files.view, who.project, who.tenant)
+            async with self._workspace.lock(who.tenant), self._workspace.gate.use(who):
+                view = await asyncio.to_thread(self._workspace.view, who.project, who.tenant)
                 for item, tree, parts in await self._find_shadowed(who, view):
                     if item.path == wanted:
                         try:
                             await asyncio.to_thread(tree.remove, parts, recursive=True)
                         finally:
-                            self._files.invalidate_usage(who.tenant)
+                            self._workspace.usage.invalidate(who.tenant)
                         return
         raise NotFound("no shadowed content at this path")
 

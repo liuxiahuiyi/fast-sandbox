@@ -436,7 +436,7 @@ def test_deleting_a_project(server: Server) -> None:
     alice.put("alpha", "/keep.txt")
     alice.put("alpha", f"{alice.home}/.cache")
     bob.names("alpha")
-    gate = server.application.services.files.gate
+    gate = server.application.services.files.workspace.gate
     gate._users["alpha"] += 1  # a command or an upload is running
     busy = alice.send("DELETE", "projects/alpha")
     assert busy.status_code == 409 and alice.names("alpha")
@@ -460,9 +460,9 @@ def test_a_deleted_project_is_never_recreated_by_a_late_request(server: Server) 
     files = server.application.services.files
     alice.send("DELETE", "projects/alpha")
     with pytest.raises(errors.NotFound):
-        files.view("alpha", "alice")
+        files.workspace.view("alpha", "alice")
     with pytest.raises(errors.NotFound):
-        files.view("", "alice")
+        files.workspace.view("", "alice")
     assert not (server.base / "workspace" / "alpha").exists()
 
 

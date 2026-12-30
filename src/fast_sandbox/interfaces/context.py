@@ -11,12 +11,14 @@ from fast_sandbox.services.authentication import BearerAuthenticator, SessionSer
 from fast_sandbox.services.execution import ExecutionService
 from fast_sandbox.services.files import FileService
 from fast_sandbox.services.projects import ProjectService
+from fast_sandbox.services.search import SearchService
 from fast_sandbox.services.tree import TreeService
 
 
 @dataclass
 class Services:
     files: FileService
+    search: SearchService
     tree: TreeService
     execution: ExecutionService
     projects: ProjectService

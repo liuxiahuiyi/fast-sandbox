@@ -25,13 +25,13 @@ from fast_sandbox.adapters.sandbox.process import Completed
 from fast_sandbox.core import errors
 from fast_sandbox.interfaces.mcp.server import MAX_OUTPUT_CHARS, _numbered
 from fast_sandbox.ports.sandbox import Mounts
-from fast_sandbox.services import files as files_module
+from fast_sandbox.services import search as search_module
 from fast_sandbox.services import skills
 from fast_sandbox.services import tree as tree_module
 from fast_sandbox.services.archive import MEMORY_BYTES, read_zip
 from tests.conftest import SKILL, free_port, make_config, serve, write
 from tests.test_execution import Harness
-from tests.test_files import ALICE, build
+from tests.test_files import ALICE, build, search_of
 from tests.test_runtime import Host, state
 from tests.test_server import mcp_calls, token
 from tests.test_tree import Api, pack, skill
@@ -130,7 +130,7 @@ def test_listing_own_skills_looks_at_shared_skills_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     files = build(tmp_path)
-    files.view("demo", "alice")
+    files.workspace.view("demo", "alice")
     for index in range(10):
         name = f"own{index}"
         write(
@@ -153,12 +153,14 @@ def test_glob_stops_at_its_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     files = build(tmp_path)
     for index in range(5):
         asyncio.run(files.write(ALICE, f"/g/{index}.txt", [b""]))
-    assert not asyncio.run(files.glob(ALICE, "*", "/g")).truncated
-    monkeypatch.setattr(files_module, "MAX_GLOB_RESULTS", 3)
-    result = asyncio.run(files.glob(ALICE, "*", "/g"))
+    assert not asyncio.run(search_of(files).glob(ALICE, "*", "/g")).truncated
+    monkeypatch.setattr(search_module, "MAX_GLOB_RESULTS", 3)
+    result = asyncio.run(search_of(files).glob(ALICE, "*", "/g"))
     assert result.truncated and len(result.paths) == 3
-    monkeypatch.setattr(files_module, "GLOB_SECONDS", -1.0)
-    assert asyncio.run(files.glob(ALICE, "*", "/g")) == files_module.GlobResult([], True)
+    monkeypatch.setattr(search_module, "GLOB_SECONDS", -1.0)
+    assert asyncio.run(search_of(files).glob(ALICE, "*", "/g")) == search_module.GlobResult(
+        [], True
+    )
 
 
 @pytest.mark.parametrize(("tenants", "limit"), [(1, 2), (4, 4)])
@@ -168,7 +170,7 @@ def test_concurrent_searches_are_limited(
     files = build(tmp_path)
     running = peak = 0
     guard = threading.Lock()
-    real = files.view
+    real = files.workspace.view
 
     def slow_view(project: str, tenant: str) -> Any:
         nonlocal running, peak
@@ -180,12 +182,12 @@ def test_concurrent_searches_are_limited(
             running -= 1
         return real(project, tenant)
 
-    monkeypatch.setattr(files, "view", slow_view)
+    monkeypatch.setattr(files.workspace, "view", slow_view)
 
     async def scenario() -> None:
         who = [replace(ALICE, username=f"u{i}", tenant=f"u{i}") for i in range(tenants)]
-        searches: list[Any] = [files.grep(who[i % tenants], "x") for i in range(12)]
-        searches += [files.glob(who[i % tenants], "*") for i in range(4)]
+        searches: list[Any] = [search_of(files).grep(who[i % tenants], "x") for i in range(12)]
+        searches += [search_of(files).glob(who[i % tenants], "*") for i in range(4)]
         await asyncio.gather(*searches)
 
     asyncio.run(scenario())
@@ -290,7 +292,9 @@ def test_concurrent_unpacking_is_limited(tmp_path: Path, monkeypatch: pytest.Mon
         return read_zip(source, max_bytes)
 
     monkeypatch.setattr(tree_module, "read_zip", slow_read)
-    service = tree_module.TreeService(build(tmp_path), max_bytes=1000, shared_max_bytes=1000)
+    service = tree_module.TreeService(
+        build(tmp_path).workspace, max_bytes=1000, shared_max_bytes=1000
+    )
 
     async def scenario() -> None:
         people = [replace(ALICE, username=f"u{i}", tenant=f"u{i}") for i in range(8)]
@@ -316,7 +320,9 @@ def test_unpacked_temporary_files_are_closed(
         return stores[-1]
 
     monkeypatch.setattr(tempfile, "SpooledTemporaryFile", tracked)
-    service = tree_module.TreeService(build(tmp_path), max_bytes=1000, shared_max_bytes=1000)
+    service = tree_module.TreeService(
+        build(tmp_path).workspace, max_bytes=1000, shared_max_bytes=1000
+    )
     with contextlib.suppress(errors.SandboxError):
         asyncio.run(service.upload(ALICE, "personal", "/", io.BytesIO(content)))
     assert stores and all(store.closed for store in stores)

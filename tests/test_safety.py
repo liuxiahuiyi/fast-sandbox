@@ -34,7 +34,7 @@ from fast_sandbox.services import tree as tree_module
 from fast_sandbox.services.authentication import TokenService
 from fast_sandbox.services.view import TenantView
 from tests.conftest import Server, free_port, make_config, project_dir, serve
-from tests.test_files import ALICE, build
+from tests.test_files import ALICE, build, search_of
 from tests.test_projects import User
 from tests.test_races import Held
 from tests.test_tree import pack
@@ -140,7 +140,7 @@ def test_a_replaced_folder_that_cannot_be_removed_is_removed_later(
         assert len(temporary(root)) == 2
         busy[0] = False
         asyncio.run(files.write(inside(application), "/other", [b"x"]))
-        assert temporary(root) == [] and not files.leftovers.sweep("alice")
+        assert temporary(root) == [] and not files.workspace.leftovers.sweep("alice")
 
 
 def inside(application: Any) -> Any:
@@ -150,14 +150,14 @@ def inside(application: Any) -> Any:
 
 def test_an_upload_tries_the_leftovers_too_and_counts_what_is_freed(tmp_path: Path) -> None:
     files = build(tmp_path)
-    tree = files.view("demo", "alice").own
+    tree = files.workspace.view("demo", "alice").own
     (own(tmp_path) / f"{TEMP_PREFIX}x").mkdir()
-    files.leftovers._pending["alice"] = [(tree, (f"{TEMP_PREFIX}x",)), (tree, ("gone",))]
-    files._usage["alice"] = {"demo": (time.monotonic(), 999, 999)}
-    files.sweep("bob")
-    assert "alice" in files._usage
-    files.sweep("alice")
-    assert "alice" not in files._usage and temporary(own(tmp_path)) == []
+    files.workspace.leftovers._pending["alice"] = [(tree, (f"{TEMP_PREFIX}x",)), (tree, ("gone",))]
+    files.workspace.usage._usage["alice"] = {"demo": (time.monotonic(), 999, 999)}
+    files.workspace.sweep("bob")
+    assert "alice" in files.workspace.usage._usage
+    files.workspace.sweep("alice")
+    assert "alice" not in files.workspace.usage._usage and temporary(own(tmp_path)) == []
 
 
 def test_a_replaced_folder_that_cannot_be_renamed_is_still_removed(
@@ -227,11 +227,11 @@ def test_folders_left_by_a_failed_write_are_counted(tmp_path: Path) -> None:
 
     async def scenario() -> None:
         await files.write(ALICE, "/seed", [b"x"])
-        _, before = files.view("demo", "alice").own.usage()
-        files._max_files = before + 6
+        _, before = files.workspace.view("demo", "alice").own.usage()
+        files.workspace.usage.max_files = before + 6
         with pytest.raises(errors.QuotaExceeded, match="storage"):
             await files.write(ALICE, "/a/b/c/d/e/f", [b"x" * 50])
-        files._max_files = before + 5  # the five folders the failed write left
+        files.workspace.usage.max_files = before + 5  # the five folders the failed write left
         with pytest.raises(errors.QuotaExceeded, match="files and folders"):
             await files.write(ALICE, "/new", [b""])
 
@@ -245,17 +245,17 @@ def test_a_search_waits_for_its_own_tenant_without_a_global_slot(tmp_path: Path)
     files = build(tmp_path)
 
     async def scenario() -> None:
-        busy = files.reading("alice")
+        busy = files.workspace.reading("alice")
         for _ in range(4):
             await busy.acquire()
-        searches = [asyncio.create_task(files.glob(ALICE, "*", "/")) for _ in range(2)]
+        searches = [asyncio.create_task(search_of(files).glob(ALICE, "*", "/")) for _ in range(2)]
         await asyncio.sleep(0.2)
-        assert files._searches._value == 4 and not any(s.done() for s in searches)
-        await asyncio.wait_for(files.glob(BOB, "*", "/"), 2)
+        assert search_of(files)._searches._value == 4 and not any(s.done() for s in searches)
+        await asyncio.wait_for(search_of(files).glob(BOB, "*", "/"), 2)
         for _ in range(4):
             busy.release()
         await asyncio.gather(*searches)
-        assert files._searches._value == 4 and not busy.locked()
+        assert search_of(files)._searches._value == 4 and not busy.locked()
 
     asyncio.run(scenario())
 
@@ -276,17 +276,17 @@ def test_an_upload_waiting_for_its_tenant_holds_no_slot(
             data = io.BytesIO(pack({"box/f": "x"}))
             return asyncio.create_task(services.tree.upload(who, "personal", "/", data))
 
-        async with services.files.lock("alice"):  # something long, such as a large delete
+        async with services.files.workspace.lock("alice"):  # something long, such as a large delete
             waiting = upload(alice)
             await asyncio.sleep(0.4)
             await asyncio.wait_for(upload(bob), 3)
             assert not waiting.done()
         await asyncio.wait_for(waiting, 3)
         assert services.tree._unpacking._value == 1
-        assert not services.files.lock("alice").locked()
+        assert not services.files.workspace.lock("alice").locked()
 
         # Cancelled while waiting for either, nothing stays held.
-        for held in (services.files.lock("alice"), services.tree._unpacking):
+        for held in (services.files.workspace.lock("alice"), services.tree._unpacking):
             await held.acquire()
             cancelled = upload(alice)
             await asyncio.sleep(0.25)
@@ -295,7 +295,7 @@ def test_an_upload_waiting_for_its_tenant_holds_no_slot(
                 await cancelled
             held.release()
             assert services.tree._unpacking._value == 1
-            assert not services.files.lock("alice").locked()
+            assert not services.files.workspace.lock("alice").locked()
         await application.close()
 
     asyncio.run(scenario())
@@ -580,7 +580,7 @@ def test_listing_goes_on_while_a_shared_entry_is_replaced(
         monkeypatch.setattr(TenantView, "stat", swapped_away)
         after = [i.entry.name for i in await files.ls(ALICE, path)]
         assert after == [name for name in before if name != gone]
-        await files.glob(ALICE, "**", "/")
+        await search_of(files).glob(ALICE, "**", "/")
 
     asyncio.run(scenario())
 
@@ -772,7 +772,7 @@ def test_a_partly_failed_web_delete_is_counted_again(
     async def scenario() -> None:
         who = await services.projects.enter(replace(ALICE, project=""), "demo")
         await services.files.write(who, "/d/f", [b"x"])
-        assert "alice" in services.files._usage
+        assert "alice" in services.files.workspace.usage._usage
 
         def busy(*args: Any, **kwargs: Any) -> None:
             raise errors.ReadOnly("no")
@@ -780,7 +780,7 @@ def test_a_partly_failed_web_delete_is_counted_again(
         monkeypatch.setattr(jail.LocalTree, "remove", busy)
         with pytest.raises(errors.ReadOnly):
             await services.tree.remove(who, "/d")
-        assert "alice" not in services.files._usage
+        assert "alice" not in services.files.workspace.usage._usage
         await application.close()
 
     asyncio.run(scenario())

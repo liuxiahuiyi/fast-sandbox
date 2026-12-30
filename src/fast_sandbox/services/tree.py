@@ -27,11 +27,11 @@ from fast_sandbox.core.identity import SCOPE_WRITE, Principal
 from fast_sandbox.core.paths import MAX_DEPTH, TEMP_PREFIX, join, split
 from fast_sandbox.ports.files import FileTree, Parts
 from fast_sandbox.services.archive import Archive, read_zip
-from fast_sandbox.services.files import FileService
 from fast_sandbox.services.replace import discard, swap
 from fast_sandbox.services.skills import validate_skill_md
 from fast_sandbox.services.threads import run_to_completion
 from fast_sandbox.services.view import TenantView
+from fast_sandbox.services.workspace import Workspace
 
 SLOT_PATIENCE = 0.5  # seconds a slot is held while waiting for a tenant's lock
 MAX_UNPACKING = 2  # uploads unpacked at the same time, across all tenants
@@ -46,8 +46,8 @@ class Uploaded:
 
 
 class TreeService:
-    def __init__(self, files: FileService, *, max_bytes: int, shared_max_bytes: int) -> None:
-        self._files = files
+    def __init__(self, workspace: Workspace, *, max_bytes: int, shared_max_bytes: int) -> None:
+        self._workspace = workspace
         self.max_bytes = max_bytes
         self._shared_max = shared_max_bytes
         # By project, and "" for the shared HOME.
@@ -60,12 +60,12 @@ class TreeService:
         parent = split(path)
 
         def work(who: Principal) -> Uploaded:
-            self._files.sweep(who.tenant)
+            self._workspace.sweep(who.tenant)
             with contextlib.closing(read_zip(source, self.max_bytes)) as archive:
                 return store(who, archive)
 
         def store(who: Principal, archive: Archive) -> Uploaded:
-            view = self._files.view(who.project, who.tenant)
+            view = self._workspace.view(who.project, who.tenant)
             rule = view.rules.check_upload(
                 scope,
                 parent,
@@ -92,13 +92,13 @@ class TreeService:
                         replaced_entries = 1
                 if scope == "personal":
                     entries = len(archive.files) + len(archive.folders) + (not archive.is_file)
-                    self._files.require_room(
+                    self._workspace.usage.require_room(
                         who, view, source, archive.size - replaced, entries - replaced_entries
                     )
                 else:
                     self._require_shared_room(view, archive.size - replaced)
             self._store(who.tenant, tree, rule, archive)
-            self._files.invalidate_usage(who.tenant)
+            self._workspace.usage.invalidate(who.tenant)
             if scope == "shared":
                 view.catalog.invalidate()
                 view.catalog.shared_skills(fresh=True)  # here, so readers do not wait
@@ -106,11 +106,11 @@ class TreeService:
             return Uploaded(final, len(archive.files), archive.size, archive.digest())
 
         if scope == "personal":
-            lock = self._files.lock(who.tenant)
+            lock = self._workspace.lock(who.tenant)
         else:
-            home = split(self._files.home)
+            home = split(self._workspace.home)
             lock = self._shared_locks["" if parent[: len(home)] == home else who.project]
-        async with self._slot(who.tenant, lock), self._files.gate.use(who) as current:
+        async with self._slot(who.tenant, lock), self._workspace.gate.use(who) as current:
             return await run_to_completion(lambda: _writable(lambda: work(current)))
 
     @contextlib.asynccontextmanager
@@ -145,7 +145,7 @@ class TreeService:
         parts = split(path)
 
         def locate(who: Principal) -> tuple[TenantView, Target]:
-            view = self._files.view(who.project, who.tenant)
+            view = self._workspace.view(who.project, who.tenant)
             target = view.rules.check_remove(
                 parts, admin=who.admin, project_admin=who.project_admin
             )
@@ -156,17 +156,17 @@ class TreeService:
             try:
                 tree = view.location(target).tree
                 if tree.stat(target.parts).kind == "dir":
-                    discard(tree, target.parts, self._files.leftovers, who.tenant)
+                    discard(tree, target.parts, self._workspace.leftovers, who.tenant)
                 else:
                     tree.remove(target.parts, recursive=True)
             finally:  # a failure may leave part of the folder removed
-                self._files.invalidate_usage(who.tenant)
+                self._workspace.usage.invalidate(who.tenant)
                 if target.read_only:
                     view.catalog.invalidate()
                     view.catalog.shared_skills(fresh=True)  # here, so readers do not wait
             return "shared" if target.read_only else "personal"
 
-        async with self._files.lock(who.tenant), self._files.gate.use(who) as current:
+        async with self._workspace.lock(who.tenant), self._workspace.gate.use(who) as current:
             _, target = await run_to_completion(lambda: locate(current))
             if not target.read_only:  # the caller's own: no one else needs to wait
                 return await run_to_completion(lambda: _writable(lambda: work(current)))
@@ -246,7 +246,7 @@ class TreeService:
         finally:
             for leftover in (staged, replaced):
                 if leftover:
-                    self._files.leftovers.remove(tenant, tree, leftover)
+                    self._workspace.leftovers.remove(tenant, tree, leftover)
 
 
 def _writable[T](work: Callable[[], T]) -> T:

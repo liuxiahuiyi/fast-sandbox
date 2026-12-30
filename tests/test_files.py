@@ -20,7 +20,10 @@ from fast_sandbox.core.paths import split
 from fast_sandbox.ports.storage import Project
 from fast_sandbox.services.files import FileService
 from fast_sandbox.services.gate import ProjectGate
+from fast_sandbox.services.search import SearchService
 from fast_sandbox.services.tenancy import Layout
+from fast_sandbox.services.usage import Usage
+from fast_sandbox.services.workspace import Workspace
 from tests.conftest import SKILL, make_config
 
 ALICE = Principal("alice", "alice", ALL_SCOPES, "ui", project="demo")
@@ -48,14 +51,23 @@ def build(base: Path, storage: int = 10_000_000, home: int = 10_000_000) -> File
         async def role(self, name: str, username: str) -> str | None:
             return "member"
 
+    usage = Usage(storage_max_bytes=storage, home_max_bytes=home, max_files=200_000)
+    workspace = Workspace(layout, ProjectGate(Projects()), usage)  # type: ignore[arg-type]
     return FileService(
-        layout,
-        ProjectGate(Projects()),  # type: ignore[arg-type]
+        workspace,
         read_max_bytes=100_000,
         write_max_bytes=100_000,
-        storage_max_bytes=storage,
-        home_max_bytes=home,
     )
+
+
+_SEARCHES: dict[FileService, SearchService] = {}
+
+
+def search_of(files: FileService) -> SearchService:
+    """The search service on the same files: one per file service, as in the application."""
+    if files not in _SEARCHES:
+        _SEARCHES[files] = SearchService(files.workspace, read_max_bytes=files.read_max_bytes)
+    return _SEARCHES[files]
 
 
 @pytest.fixture
@@ -73,8 +85,8 @@ def test_write_read_edit_delete(files: FileService) -> None:
     with pytest.raises(errors.EditAmbiguous):
         run(files.edit(ALICE, "/project/a.txt", "two", "2"))
     assert run(files.edit(ALICE, "/project/a.txt", "two", "2", replace_all=True))[0] == 2
-    assert run(files.glob(ALICE, "**/*.txt", "/project")).paths == ["/project/a.txt"]
-    match = run(files.grep(ALICE, "one", "/project")).matches[0]
+    assert run(search_of(files).glob(ALICE, "**/*.txt", "/project")).paths == ["/project/a.txt"]
+    match = run(search_of(files).grep(ALICE, "one", "/project")).matches[0]
     assert (match.path, match.line) == ("/project/a.txt", 1)
     run(files.delete(ALICE, "/project"))
     with pytest.raises(errors.NotFound):
@@ -163,7 +175,7 @@ def test_symlinks_are_never_followed(files: FileService, tmp_path: Path) -> None
             run(files.read(ALICE, path))
         with pytest.raises(errors.PathEscape):
             run(files.write(ALICE, path, [b"x"]))
-    assert run(files.grep(ALICE, "host secret")).matches == []
+    assert run(search_of(files).grep(ALICE, "host secret")).matches == []
     run(files.delete(ALICE, "/dirlink"))  # removes the link only
     assert (outside / "secret").read_text() == "host secret"
 

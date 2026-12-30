@@ -44,7 +44,9 @@ class Harness:
         self.placeholders = SqlPlaceholders(self.engine)
         self.sandbox = FakeSandbox()
         options = {"default_timeout": 60, "max_concurrency": 4, "max_per_tenant": 2, **limits}
-        self.service = ExecutionService(self.files, self.sandbox, self.placeholders, **options)
+        self.service = ExecutionService(
+            self.files.workspace, self.sandbox, self.placeholders, **options
+        )
         self.root = base / "workspace" / "demo" / "tenants" / "alice"
         self.home = base / "home" / "tenants" / "alice"
 
@@ -95,7 +97,7 @@ def test_removed_shared_content_is_cleaned_up_only_when_empty(tmp_path: Path) ->
 def test_existing_tenant_directories_are_never_recorded(tmp_path: Path) -> None:
     async def scenario() -> None:
         h = Harness(tmp_path)
-        h.files.view("demo", "alice")
+        h.files.workspace.view("demo", "alice")
         (h.home / ".mytool").mkdir()
         await h.service.execute(ALICE, "true")
         assert "~/.mytool" not in await h.recorded()
@@ -110,7 +112,7 @@ def test_existing_tenant_directories_are_never_recorded(tmp_path: Path) -> None:
 def test_tenant_entry_of_the_wrong_type_is_moved_aside(tmp_path: Path) -> None:
     async def scenario() -> None:
         h = Harness(tmp_path)
-        h.files.view("demo", "alice")
+        h.files.workspace.view("demo", "alice")
         home = h.home
         (home / ".mytool").write_text("a file where a directory is shared")
         (home / ".npmrc").symlink_to(tmp_path / "elsewhere")
@@ -126,7 +128,7 @@ def test_tenant_entry_of_the_wrong_type_is_moved_aside(tmp_path: Path) -> None:
 def test_placeholders_survive_while_a_sandbox_is_running(tmp_path: Path) -> None:
     async def scenario() -> None:
         h = Harness(tmp_path)
-        h.files.view("demo", "alice")
+        h.files.workspace.view("demo", "alice")
         await h.placeholders.add("alice", "demo", Placeholder("/skills/gone", "dir"))
         (h.root / "skills" / "gone").mkdir()
         h.sandbox.release = asyncio.Event()

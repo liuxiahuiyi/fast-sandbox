@@ -25,8 +25,9 @@ from fast_sandbox.adapters.sandbox.process import Completed
 from fast_sandbox.app import create_application
 from fast_sandbox.core import errors
 from fast_sandbox.core.paths import MAX_DEPTH
-from fast_sandbox.services import files as files_module
+from fast_sandbox.services import search as search_module
 from fast_sandbox.services import skills as skills_module
+from fast_sandbox.services import workspace as workspace_module
 from fast_sandbox.services.threads import run_to_completion
 from fast_sandbox.services.view import TenantView
 from tests.conftest import PROXY_KEY, Server, free_port, make_config, project_dir, serve
@@ -124,9 +125,9 @@ def test_one_tenant_reads_with_a_few_threads_only(
     async def scenario() -> None:
         blocked = Blocked(monkeypatch)
         calls = [asyncio.create_task(files.ls(ALICE, "/")) for _ in range(12)]
-        await until(lambda: blocked.running == files_module.MAX_READS_PER_TENANT)
+        await until(lambda: blocked.running == workspace_module.MAX_READS_PER_TENANT)
         await asyncio.sleep(0.2)
-        assert blocked.running == files_module.MAX_READS_PER_TENANT == 4
+        assert blocked.running == workspace_module.MAX_READS_PER_TENANT == 4
         assert await asyncio.wait_for(files.ls(BOB, "/"), 2)
         blocked.release.set()
         await asyncio.gather(*calls)
@@ -146,11 +147,11 @@ def test_a_cancelled_call_keeps_its_place_until_the_thread_ends(
         for call in calls:
             call.cancel()
         await asyncio.sleep(0.2)
-        assert files.reading("alice").locked() and not any(call.done() for call in calls)
+        assert files.workspace.reading("alice").locked() and not any(call.done() for call in calls)
         blocked.release.set()
         done = await asyncio.gather(*calls, return_exceptions=True)
         assert all(isinstance(result, asyncio.CancelledError) for result in done)
-        assert not files.reading("alice").locked()
+        assert not files.workspace.reading("alice").locked()
 
     asyncio.run(scenario())
 
@@ -218,7 +219,7 @@ def test_a_very_deep_skill_is_checked_without_recursion(tmp_path: Path) -> None:
 def test_others_get_the_previous_result_while_one_reads_the_shared_skills(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    catalog = build(tmp_path).view("demo", "alice").catalog
+    catalog = build(tmp_path).workspace.view("demo", "alice").catalog
     assert catalog.shared_skills() == {"pdf-tools"}
     started, release = threading.Event(), threading.Event()
     check = skills_module.check_skill
@@ -259,7 +260,7 @@ def test_uploading_a_shared_skill_reads_it_before_answering(server: Server) -> N
         headers={**headers, "Content-Type": "application/zip"},
     )
     assert answer.status_code == 201, answer.text
-    catalog = server.application.services.files.view("demo", "alice").catalog
+    catalog = server.application.services.files.workspace.view("demo", "alice").catalog
     assert catalog._known is not None and "fresh" in catalog._known
     removed = client.delete(
         "/api/v1/projects/demo/tree", params={"path": "/skills/fresh"}, headers=headers
@@ -306,10 +307,10 @@ def test_writes_go_on_while_folders_keep_moving(
         await files.write(ALICE, "/known", [b"x"])  # leaves a count to fall back on
         with monkeypatch.context() as patched:
             patched.setattr(jail.LocalTree, "usage", moving)
-            files.invalidate_usage("alice")
+            files.workspace.usage.invalidate("alice")
             await files.write(ALICE, "/during", [b"x"])
-            files.forget_project("demo")
-            files.invalidate_usage("alice")
+            files.workspace.usage.forget_project("demo")
+            files.workspace.usage.invalidate("alice")
             with pytest.raises(errors.Conflict, match="try again"):
                 await files.write(ALICE, "/unknown", [b"x"])
 
@@ -328,11 +329,11 @@ def test_changes_made_here_are_counted_without_scanning_again(
         return usage(self, parts)
 
     def cached() -> tuple[int, int]:
-        entry = files._usage["alice"]["demo"]
+        entry = files.workspace.usage._usage["alice"]["demo"]
         return entry[1], entry[2]
 
     def real() -> tuple[int, int]:
-        return usage(files.view("demo", "alice").own)  # type: ignore[arg-type]
+        return usage(files.workspace.view("demo", "alice").own)  # type: ignore[arg-type]
 
     async def scenario() -> None:
         await files.write(ALICE, "/first", [b"abc"])
@@ -354,11 +355,11 @@ def test_changes_made_here_are_counted_without_scanning_again(
 
 @pytest.mark.parametrize("text", ["", "\n", "a", "a\n", "a\n\nb", "\r\n x\r\n", "a b"])
 def test_lines_are_split_like_split(text: str) -> None:
-    assert list(files_module._lines(text)) == text.split("\n")
+    assert list(search_module._lines(text)) == text.split("\n")
 
 
 def test_shared_skills_skip_files_and_unfinished_uploads(tmp_path: Path) -> None:
-    catalog = build(tmp_path).view("demo", "alice").catalog
+    catalog = build(tmp_path).workspace.view("demo", "alice").catalog
     root = project_dir(tmp_path) / "shared_skills"
     (root / "notes.txt").write_text("not a skill")
     shutil.copytree(root / "pdf-tools", root / ".fs-tmp-upload")
@@ -369,7 +370,7 @@ def test_shared_skills_skip_files_and_unfinished_uploads(tmp_path: Path) -> None
 def test_a_result_overtaken_by_a_change_is_not_kept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    catalog = build(tmp_path).view("demo", "alice").catalog
+    catalog = build(tmp_path).workspace.view("demo", "alice").catalog
     check = skills_module.check_skill
 
     def changed_meanwhile(*args: Any) -> str | None:

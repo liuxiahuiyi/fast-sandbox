@@ -211,7 +211,7 @@ def build_mcp(services: Services) -> MCPServer[Any]:
     )
     async def glob(pattern: str, ctx: Context[Any, Any], path: str | None = None) -> str:
         async with call(ctx, "glob", {"pattern": pattern, "path": path}) as (who, _):
-            result = await files.glob(who, pattern, path)
+            result = await services.search.glob(who, pattern, path)
             return _dump(result.paths) + ("\n(results truncated)" if result.truncated else "")
 
     @server.tool(
@@ -230,7 +230,7 @@ def build_mcp(services: Services) -> MCPServer[Any]:
     ) -> str:
         args = {"pattern": pattern, "path": path, "glob": glob}
         async with call(ctx, "grep", args) as (who, _):
-            result = await files.grep(who, pattern, path, glob, ignore_case)
+            result = await services.search.grep(who, pattern, path, glob, ignore_case)
             if not result.matches:
                 text = "No matches found"
             elif output_mode == "content":

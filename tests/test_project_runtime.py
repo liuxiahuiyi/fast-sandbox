@@ -79,7 +79,7 @@ def test_a_project_is_busy_from_the_moment_a_command_is_accepted(tmp_path: Path)
         await asyncio.sleep(0.2)
         queued = asyncio.create_task(h.service.execute(in_project("demo"), "true"))
         await asyncio.sleep(0.05)
-        gate = h.files.gate
+        gate = h.files.workspace.gate
         with pytest.raises(errors.Conflict), gate.closing("demo"):
             pass
         with gate.closing("other"):

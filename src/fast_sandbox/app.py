@@ -42,9 +42,12 @@ from fast_sandbox.services.files import FileService
 from fast_sandbox.services.gate import ProjectGate
 from fast_sandbox.services.projects import ProjectService
 from fast_sandbox.services.replace import kept_name, original_name
+from fast_sandbox.services.search import SearchService
 from fast_sandbox.services.skills import check_skill
 from fast_sandbox.services.tenancy import SHARED_SKILLS, TRASH, Layout
 from fast_sandbox.services.tree import TreeService
+from fast_sandbox.services.usage import Usage
+from fast_sandbox.services.workspace import Workspace
 
 log = logging.getLogger(__name__)
 PLUGIN_GROUP = "fast_sandbox.identity_providers"
@@ -222,14 +225,16 @@ def create_application(config: Config) -> Application:
     mb = 1024 * 1024
     projects = SqlProjects(engine)
     gate = ProjectGate(projects)
-    files = FileService(
-        layout,
-        gate,
-        read_max_bytes=limits.read_mb * mb,
-        write_max_bytes=limits.read_mb * mb,  # what a tool can read back
+    usage = Usage(
         storage_max_bytes=limits.storage_mb * mb,
         home_max_bytes=limits.home_mb * mb,
         max_files=limits.max_files,
+    )
+    workspace = Workspace(layout, gate, usage)
+    files = FileService(
+        workspace,
+        read_max_bytes=limits.read_mb * mb,
+        write_max_bytes=limits.read_mb * mb,  # what a tool can read back
     )
     sandbox = create_sandbox(
         Settings(
@@ -245,7 +250,7 @@ def create_application(config: Config) -> Application:
         log.info("sandbox %s: %s", name, value)
     placeholders = SqlPlaceholders(engine)
     execution = ExecutionService(
-        files,
+        workspace,
         sandbox,
         placeholders,
         default_timeout=config.sandbox.timeout,
@@ -282,8 +287,9 @@ def create_application(config: Config) -> Application:
     tokens = TokenService(SqlTokens(engine), allow_never=auth.pat_allow_never)
     services = Services(
         files=files,
+        search=SearchService(workspace, read_max_bytes=limits.read_mb * mb),
         tree=TreeService(
-            files, max_bytes=limits.upload_mb * mb, shared_max_bytes=limits.shared_mb * mb
+            workspace, max_bytes=limits.upload_mb * mb, shared_max_bytes=limits.shared_mb * mb
         ),
         execution=execution,
         projects=ProjectService(
@@ -293,7 +299,7 @@ def create_application(config: Config) -> Application:
             gate,
             audit,
             per_user=limits.projects_per_user,
-            on_delete=files.forget_project,
+            on_delete=usage.forget_project,
         ),
         bearer=BearerAuthenticator(tokens, platform, auth.admins),
         tokens=tokens,
