@@ -40,13 +40,14 @@ def build_app(
     shutdown: Callable[[], Awaitable[None]] | None = None,
 ) -> ASGIApp:
     mcp = build_mcp(services)
+    # JSON escaping can grow content, so leave headroom above the file size limit.
+    max_body = services.files.write_max_bytes * 2 + 1024 * 1024
     mcp_app = mcp.streamable_http_app(
         stateless_http=True,
         json_response=True,
         # Every request needs a Bearer credential, which DNS rebinding cannot supply.
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
-        # JSON escaping can grow content, so leave headroom above the file size limit.
-        max_request_body_size=services.files.write_max_bytes * 2 + 1024 * 1024,
+        max_request_body_size=max_body,
     )
 
     @contextlib.asynccontextmanager
@@ -69,4 +70,4 @@ def build_app(
             Route("/home/zip.js", _file("zip.js")),
             Route("/home/app.css", _file("app.css")),
         ]
-    return Gateway(Starlette(routes=routes, lifespan=lifespan), services)
+    return Gateway(Starlette(routes=routes, lifespan=lifespan), services, max_body)

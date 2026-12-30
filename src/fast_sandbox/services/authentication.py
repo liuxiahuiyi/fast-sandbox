@@ -18,6 +18,9 @@ TOKEN_PREFIX = "fsb_"  # noqa: S105 - public prefix, not a secret
 DEFAULT_DAYS = 90
 MAX_DAYS = 365
 MAX_TOKENS_PER_USER = 20
+# Revoked and expired tokens stay listed for this long, and never more than this many.
+KEEP_INACTIVE_DAYS = 30
+MAX_INACTIVE_TOKENS = 100
 # Stored as the expiry of a token that never expires (9999-12-31 23:59:59 UTC).
 NEVER = 253402300799
 
@@ -48,11 +51,10 @@ class TokenService:
         # Counting and adding must not interleave, or parallel requests pass the limit together.
         async with self._creating[username]:
             now = int(time.time())
-            existing = await self._tokens.list_for(username)
-            if (
-                sum(t.revoked_at is None and t.expires_at > now for t in existing)
-                >= MAX_TOKENS_PER_USER
-            ):
+            await self._tokens.purge(
+                username, now - KEEP_INACTIVE_DAYS * 86400, now, MAX_INACTIVE_TOKENS
+            )
+            if await self._tokens.count_active(username, now) >= MAX_TOKENS_PER_USER:
                 raise InvalidArgument("too many active tokens; revoke one first")
             secret = TOKEN_PREFIX + secrets.token_urlsafe(32)
             expires = NEVER if days is None else now + days * 86400

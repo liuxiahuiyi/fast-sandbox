@@ -8,6 +8,7 @@ can leave the root, even while a sandbox is changing the tree concurrently.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import os
 import stat
@@ -17,6 +18,7 @@ from typing import BinaryIO
 
 from fast_sandbox.core.errors import (
     AlreadyExists,
+    Conflict,
     InvalidArgument,
     InvalidName,
     IsDirectory,
@@ -33,6 +35,7 @@ from fast_sandbox.ports.files import Entry, Kind, Parts, Written
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _DENIED = "the file system does not permit this"
+_NOT_REGULAR = "not a regular file"
 
 
 def _kind(mode: int) -> Kind:
@@ -93,6 +96,16 @@ def _translate() -> Iterator[None]:
         if error.errno == 36:  # ENAMETOOLONG
             raise InvalidName("file name is too long") from None
         raise
+
+
+def _rename(name: str, new: str, source: int, target: int) -> None:
+    with _translate():
+        try:
+            os.rename(name, new, src_dir_fd=source, dst_dir_fd=target)
+        except OSError as error:
+            if error.errno == errno.ENOTEMPTY:  # taken since it was checked
+                raise AlreadyExists from None
+            raise
 
 
 def _identity(fd: int) -> tuple[int, int]:
@@ -230,14 +243,19 @@ class LocalTree:
             if stat.S_ISLNK(info.st_mode):
                 raise PathEscape
             with _translate():
-                handle = os.open(parts[-1], _FILE, dir_fd=fd)
+                try:
+                    handle = os.open(parts[-1], _FILE, dir_fd=fd)
+                except OSError as error:  # a socket cannot even be opened
+                    if error.errno in (errno.ENXIO, errno.EOPNOTSUPP):
+                        raise InvalidArgument(_NOT_REGULAR) from None
+                    raise
         # Checked on the open descriptor: a FIFO or device must never be read.
         mode = os.fstat(handle).st_mode
         if not stat.S_ISREG(mode):
             os.close(handle)
             if stat.S_ISDIR(mode):
                 raise IsDirectory
-            raise InvalidArgument("not a regular file")
+            raise InvalidArgument(_NOT_REGULAR)
         return os.fdopen(handle, "rb")
 
     def write(
@@ -298,15 +316,13 @@ class LocalTree:
         with self._dir(parts[:-1]) as fd:
             if _lstat(fd, name) is not None:
                 raise AlreadyExists
-            with _translate():
-                os.rename(parts[-1], name, src_dir_fd=fd, dst_dir_fd=fd)
+            _rename(parts[-1], name, fd, fd)
 
     def move(self, parts: Parts, to: Parts) -> None:
         with self._dir(parts[:-1]) as source, self._dir(to[:-1]) as target:
             if _lstat(target, to[-1]) is not None:
                 raise AlreadyExists
-            with _translate():
-                os.rename(parts[-1], to[-1], src_dir_fd=source, dst_dir_fd=target)
+            _rename(parts[-1], to[-1], source, target)
 
     def remove(self, parts: Parts, *, recursive: bool) -> None:
         if not parts:
@@ -319,12 +335,19 @@ class LocalTree:
                 if not stat.S_ISDIR(info.st_mode):  # unlinking a symlink removes the link only
                     os.unlink(parts[-1], dir_fd=fd)
                 elif recursive:
-                    self._remove_folder(fd, parts[-1])
+                    try:
+                        self._remove_folder(fd, parts[-1])
+                    except OSError as error:
+                        if error.errno == errno.ENOTEMPTY:
+                            raise Conflict(
+                                "files are still being written into the folder; try again"
+                            ) from None
+                        raise
                 else:
                     try:
                         os.rmdir(parts[-1], dir_fd=fd)
                     except OSError as error:
-                        if error.errno in (39, 66):  # ENOTEMPTY on Linux, macOS
+                        if error.errno == errno.ENOTEMPTY:
                             raise InvalidArgument("directory is not empty") from None
                         raise
 
@@ -370,16 +393,21 @@ class LocalTree:
     def _remove_folder(parent: int, name: str) -> None:
         _allow_owner(parent, name)
         top = os.open(name, _DIR, dir_fd=parent)
+
+        # What something else removes meanwhile is as good as removed here.
+        def unlink(fd: int, child: str, info: os.stat_result) -> None:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(child, dir_fd=fd)
+
+        def rmdir(fd: int, child: str) -> None:
+            with contextlib.suppress(FileNotFoundError):
+                os.rmdir(child, dir_fd=fd)
+
         try:
-            _visit(
-                top,
-                lambda fd, child, info: os.unlink(child, dir_fd=fd),
-                lambda fd, child: os.rmdir(child, dir_fd=fd),
-                on_enter=_allow_owner,
-            )
+            _visit(top, unlink, rmdir, on_enter=_allow_owner)
         finally:
             os.close(top)
-        os.rmdir(name, dir_fd=parent)
+        rmdir(parent, name)
 
     @staticmethod
     def _move_aside(fd: int, name: str) -> None:

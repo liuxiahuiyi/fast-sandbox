@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import contextlib
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import BinaryIO
 
@@ -81,12 +82,16 @@ class TenantView:
                 entries.pop(name, None)
             entries[SHARED] = Entry(SHARED, "dir", 0, self.shared.stat(()).mtime)
         elif parts == (SKILLS,):
-            for name in self._shared_skills:
-                entries[name] = self.stat((SKILLS, name))
+            self._add_shared(entries, parts, self._shared_skills)
         elif parts == self.home:
-            for name in self._shared_home:
-                entries[name] = self.stat((*self.home, name))
+            self._add_shared(entries, parts, self._shared_home)
         return [entries[name] for name in sorted(entries)]
+
+    def _add_shared(self, entries: dict[str, Entry], parts: Parts, names: Iterable[str]) -> None:
+        for name in names:
+            # Being replaced by an administrator right now: only this one is missing.
+            with contextlib.suppress(NotFound):
+                entries[name] = self.stat((*parts, name))
 
     def walk(
         self, parts: Parts, skipped: list[Parts] | None = None

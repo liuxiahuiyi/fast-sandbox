@@ -17,7 +17,7 @@ from typing import Any, BinaryIO
 from urllib.parse import quote, unquote, urlsplit
 
 from starlette.datastructures import UploadFile
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import Message, Receive
@@ -128,6 +128,8 @@ class WebApi:
                 response = await handler(request)
             except SandboxError as error:
                 response = error_response(error)
+            except ClientDisconnect:  # cancelled by the user: nothing to report, or to whom
+                response = Response(status_code=400)
             response.headers.setdefault("Cache-Control", "no-store")
             return response
 

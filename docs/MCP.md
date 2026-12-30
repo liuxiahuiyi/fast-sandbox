@@ -153,3 +153,8 @@ Codes: `NOT_FOUND`, `PATH_ESCAPE`, `IS_DIRECTORY`, `NOT_DIRECTORY`, `ALREADY_EXI
 `TOO_LARGE`, `EDIT_AMBIGUOUS`, `EDIT_NOT_FOUND`, `READ_ONLY`, `PROTECTED`, `INVALID_NAME`,
 `INVALID_ARGUMENT`, `SKILL_INVALID`, `SKILL_LAYOUT`, `QUOTA_EXCEEDED`, `EXEC_FAILED`,
 `FORBIDDEN`. Invalid argument types are reported by the MCP library without this JSON.
+
+A request holds at most 100,000 JSON values, and only `write_file` and `edit_file` may exceed 1 MiB.
+Such large requests are limited to two at a time per user and four being processed in all; one that
+waits more than 10 seconds gets `QUOTA_EXCEEDED`. The body must arrive within 60 seconds of passing
+1 MiB.

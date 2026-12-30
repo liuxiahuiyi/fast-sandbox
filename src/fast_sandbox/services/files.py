@@ -31,6 +31,7 @@ from fast_sandbox.core.identity import SCOPE_READ, SCOPE_WRITE, Principal
 from fast_sandbox.core.paths import join, printable, split
 from fast_sandbox.ports.files import Entry, FileTree, Parts, Written
 from fast_sandbox.services.gate import ProjectGate
+from fast_sandbox.services.replace import Leftovers, discard
 from fast_sandbox.services.skills import check_skill, validate_skill_md
 from fast_sandbox.services.tenancy import Layout
 from fast_sandbox.services.threads import run_to_completion
@@ -119,6 +120,7 @@ class FileService:
         self._reads: defaultdict[str, asyncio.Semaphore] = defaultdict(
             lambda: asyncio.Semaphore(MAX_READS_PER_TENANT)
         )
+        self.leftovers = Leftovers()
         self._searches = asyncio.Semaphore(MAX_SEARCHES)
         self._tenant_searches: defaultdict[str, asyncio.Semaphore] = defaultdict(
             lambda: asyncio.Semaphore(MAX_SEARCHES_PER_TENANT)
@@ -162,20 +164,34 @@ class FileService:
     def view(self, project: str, tenant: str) -> TenantView:
         return TenantView(self._layout.open(project, tenant), self._layout.home)
 
+    def sweep(self, tenant: str) -> None:
+        if self.leftovers.sweep(tenant):
+            self.invalidate_usage(tenant)
+
     async def _read(self, who: Principal, work: Callable[[TenantView], T]) -> T:
         who.require(SCOPE_READ)
-        async with self.reading(who.tenant), self.gate.use(who):  # checked after waiting
+        async with self.reading(who.tenant):
+            return await self._reading(who, work)
+
+    async def _reading(self, who: Principal, work: Callable[[TenantView], T]) -> T:
+        async with self.gate.use(who):  # checked after waiting
             return await run_to_completion(lambda: work(self.view(who.project, who.tenant)))
 
     async def _search(self, who: Principal, work: Callable[[TenantView], T]) -> T:
         who.require(SCOPE_READ)
-        async with self._tenant_searches[who.tenant], self._searches:
-            return await self._read(who, work)
+        # The tenant's own limits first: a global slot must not wait for one tenant's reads.
+        async with self._tenant_searches[who.tenant], self.reading(who.tenant), self._searches:
+            return await self._reading(who, work)
 
     async def _write(self, who: Principal, work: Callable[[TenantView], T]) -> T:
         who.require(SCOPE_WRITE)
+
+        def change() -> T:
+            self.sweep(who.tenant)
+            return work(self.view(who.project, who.tenant))
+
         async with self._locks[who.tenant], self.gate.use(who):  # checked after waiting
-            return await run_to_completion(lambda: work(self.view(who.project, who.tenant)))
+            return await run_to_completion(change)
 
     # -- reading ---------------------------------------------------------------
 
@@ -422,7 +438,10 @@ class FileService:
             with contextlib.suppress(SandboxError):
                 gone = location.tree.stat(location.parts)
             try:
-                location.tree.remove(location.parts, recursive=recursive)
+                if recursive and gone and gone.kind == "dir":
+                    discard(location.tree, location.parts, self.leftovers, who.tenant)
+                else:
+                    location.tree.remove(location.parts, recursive=recursive)
             except BaseException:  # part of the tree may have been removed
                 self.invalidate_usage(who.tenant)
                 raise
@@ -482,6 +501,7 @@ class FileService:
         room = quota - used + replaced
         if room <= 0:
             raise QuotaExceeded("storage quota is used up")
+        done = False
         try:
             written = location.tree.write(
                 location.parts,
@@ -490,10 +510,14 @@ class FileService:
                 executable=rule.executable,
                 max_bytes=min(limit, room),
             )
+            done = True
         except TooLarge:
             if room < limit:
                 raise QuotaExceeded("storage quota would be exceeded") from None
             raise TooLarge(f"content is larger than {limit} bytes") from None
+        finally:
+            if not done:  # parent folders may have been made before the failure
+                self.invalidate_usage(who.tenant)
         self._adjust(who.tenant, bucket, written.size - replaced, added)
         return written
 

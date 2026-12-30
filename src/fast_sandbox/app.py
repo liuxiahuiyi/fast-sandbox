@@ -41,6 +41,7 @@ from fast_sandbox.services.execution import ExecutionService
 from fast_sandbox.services.files import FileService
 from fast_sandbox.services.gate import ProjectGate
 from fast_sandbox.services.projects import ProjectService
+from fast_sandbox.services.replace import kept_name, original_name
 from fast_sandbox.services.skills import check_skill
 from fast_sandbox.services.tenancy import SHARED_SKILLS, TRASH, Layout
 from fast_sandbox.services.tree import TreeService
@@ -168,12 +169,27 @@ def _prepare_directories(config: Config) -> None:
         log.warning("running as root; prefer an unprivileged service user")
 
 
+def _restore(directory: str, aside: str) -> None:
+    """A folder was set aside for a replacement that never finished: give it back."""
+    name = original_name(aside)
+    target = os.path.join(directory, name)
+    if os.path.lexists(target):
+        target = os.path.join(directory, kept_name(name))
+    try:
+        os.rename(os.path.join(directory, aside), target)
+    except OSError as error:
+        log.warning("cannot restore %s: %s", target, error)
+
+
 def remove_stale_uploads(config: Config) -> None:
     """Temporary files and folders left behind by a killed process."""
     tenancy = config.tenancy
     cutoff = time.time() - 3600
     for root in (tenancy.workspace_root, tenancy.tenant_home_root):
         for directory, folders, files in os.walk(root):
+            for name in [n for n in folders if original_name(n)]:
+                folders.remove(name)  # not walked: it moves
+                _restore(directory, name)
             for name in [*folders, *files]:
                 path = os.path.join(directory, name)
                 if not name.startswith(TEMP_PREFIX):

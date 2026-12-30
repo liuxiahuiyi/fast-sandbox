@@ -10,6 +10,8 @@ from fast_sandbox.core.errors import InvalidName, PathEscape
 RESERVED_NAMES = frozenset({"usr", "bin", "sbin", "lib", "lib64", "etc", "dev", "proc"})
 # Internal temporary files, hidden from listings.
 TEMP_PREFIX = ".fs-tmp-"
+# A folder set aside while its replacement is moved in: ".fs-tmp-old-<12 hex>-<name>".
+ASIDE_PREFIX = TEMP_PREFIX + "old-"
 MAX_NAME_BYTES = 255
 # Bounds the work of every traversal. Deeper content made by a command can only be removed.
 MAX_DEPTH = 128

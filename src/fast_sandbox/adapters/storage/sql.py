@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Delete, Row, create_engine, delete, func, insert, select, update
+from sqlalchemy import Delete, Row, create_engine, delete, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -82,6 +82,29 @@ class SqlTokens:
         )
         async with self._engine.connect() as db:
             return [_token(row) for row in await db.execute(query)]
+
+    async def count_active(self, username: str, now: int) -> int:
+        query = select(func.count()).select_from(access_tokens).where(
+            access_tokens.c.username == username,
+            access_tokens.c.revoked_at.is_(None),
+            access_tokens.c.expires_at > now,
+        )  # fmt: skip
+        async with self._engine.connect() as db:
+            return int((await db.execute(query)).scalar_one())
+
+    async def purge(self, username: str, before: int, now: int, keep: int) -> None:
+        mine = access_tokens.c.username == username
+        ended = func.coalesce(access_tokens.c.revoked_at, access_tokens.c.expires_at)
+        inactive = or_(access_tokens.c.revoked_at.is_not(None), access_tokens.c.expires_at <= now)
+        newest = (
+            select(access_tokens.c.id)
+            .where(mine, inactive)
+            .order_by(ended.desc(), access_tokens.c.id)
+            .limit(keep)
+        )
+        stale = or_(ended < before, access_tokens.c.id.not_in(newest))
+        async with self._engine.begin() as db:
+            await db.execute(delete(access_tokens).where(mine, inactive, stale))
 
     async def revoke(self, username: str, token_id: str, at: int) -> bool:
         statement = (

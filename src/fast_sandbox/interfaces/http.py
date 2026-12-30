@@ -14,6 +14,7 @@ from fast_sandbox.core.errors import (
     Unauthenticated,
 )
 from fast_sandbox.core.identity import ALL_SCOPES, Principal
+from fast_sandbox.interfaces.bodies import Bodies
 from fast_sandbox.interfaces.context import Services
 from fast_sandbox.interfaces.mcp.server import PRINCIPAL_KEY
 
@@ -49,8 +50,9 @@ def error_response(error: SandboxError, challenge: str = "Bearer") -> JSONRespon
 class Gateway:
     """Authenticate /mcp with a Bearer credential and add security headers everywhere."""
 
-    def __init__(self, app: ASGIApp, services: Services) -> None:
+    def __init__(self, app: ASGIApp, services: Services, max_body_bytes: int) -> None:
         self.app = app
+        self.bodies = Bodies(max_body_bytes)
         self.services = services
         public = urlsplit(services.public_url).hostname or ""
         self.hosts = {"localhost", "127.0.0.1", "::1", public}
@@ -127,4 +129,11 @@ class Gateway:
             except SandboxError as error:
                 await error_response(error, self.challenge)(scope, receive, send_secured)
                 return
-        await self.app(scope, receive, send_secured)
+        if scope["path"].rstrip("/") != "/mcp" or scope["method"] != "POST":
+            await self.app(scope, receive, send_secured)
+            return
+        try:
+            async with self.bodies.admit(scope[PRINCIPAL_KEY].tenant, receive) as replay:
+                await self.app(scope, replay, send_secured)
+        except SandboxError as error:  # from reading the body, before the application ran
+            await error_response(error)(scope, receive, send_secured)

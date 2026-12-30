@@ -181,6 +181,8 @@ curl -X POST "$URL/api/v1/projects/demo/tree?path=/skills" -H "Authorization: Be
 
 - An existing folder of that name is replaced as a whole, atomically. On any error it is left
   unchanged. Missing parents are created.
+- If a running command creates the name again while the folder is being replaced, the upload returns
+  `409` and the previous folder is kept as `<name>.original-<id>`.
 - `.git/`, `__MACOSX/` and `.DS_Store` are skipped. Symbolic links, absolute paths and `..`
   are refused.
 - The archive and the unpacked content are each limited to `limits.upload_mb`, with at most
@@ -244,7 +246,8 @@ Body `{"name": "laptop", "scopes": ["sandbox:files.read"], "expires_days": 90}`.
 `sandbox:files.read`, `sandbox:files.write`, `sandbox:execute`. Expiry: 1 to 365 days, or `null`
 for a token that never expires (`never_expires` is then `true`), which is refused unless
 `auth.pat_allow_never` is set. At most
-20 active tokens per user. Returns `201` with the token fields and `secret`, which is shown
+20 active tokens per user. Revoked and expired tokens stay listed for 30 days, at most 100 of them;
+older ones are deleted when a token is created. Returns `201` with the token fields and `secret`, which is shown
 only once.
 
 ### `POST /api/v1/tokens/{id}/revoke`

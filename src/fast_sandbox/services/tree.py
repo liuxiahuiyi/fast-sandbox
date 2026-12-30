@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import uuid
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import IO
 
@@ -28,10 +28,12 @@ from fast_sandbox.core.paths import MAX_DEPTH, TEMP_PREFIX, join, split
 from fast_sandbox.ports.files import FileTree, Parts
 from fast_sandbox.services.archive import Archive, read_zip
 from fast_sandbox.services.files import FileService
+from fast_sandbox.services.replace import discard, swap
 from fast_sandbox.services.skills import validate_skill_md
 from fast_sandbox.services.threads import run_to_completion
 from fast_sandbox.services.view import TenantView
 
+SLOT_PATIENCE = 0.5  # seconds a slot is held while waiting for a tenant's lock
 MAX_UNPACKING = 2  # uploads unpacked at the same time, across all tenants
 
 
@@ -58,6 +60,7 @@ class TreeService:
         parent = split(path)
 
         def work(who: Principal) -> Uploaded:
+            self._files.sweep(who.tenant)
             with contextlib.closing(read_zip(source, self.max_bytes)) as archive:
                 return store(who, archive)
 
@@ -94,7 +97,7 @@ class TreeService:
                     )
                 else:
                     self._require_shared_room(view, archive.size - replaced)
-            self._store(tree, rule, archive)
+            self._store(who.tenant, tree, rule, archive)
             self._files.invalidate_usage(who.tenant)
             if scope == "shared":
                 view.catalog.invalidate()
@@ -107,15 +110,34 @@ class TreeService:
         else:
             home = split(self._files.home)
             lock = self._shared_locks["" if parent[: len(home)] == home else who.project]
-        # One upload per tenant at a time waits for a slot, and the tenant's lock is taken only
-        # with the slot, so that waiting for other tenants blocks none of its other changes.
-        async with (
-            self._uploading[who.tenant],
-            self._unpacking,
-            lock,
-            self._files.gate.use(who) as current,
-        ):
+        async with self._slot(who.tenant, lock), self._files.gate.use(who) as current:
             return await run_to_completion(lambda: _writable(lambda: work(current)))
+
+    @contextlib.asynccontextmanager
+    async def _slot(self, tenant: str, lock: asyncio.Lock) -> AsyncIterator[None]:
+        """Hold an unpacking slot and ``lock``, without keeping either while long waiting for
+        the other: the slots are shared by everyone, and the lock stops the tenant's changes.
+        """
+        async with self._uploading[tenant]:  # one upload per tenant competes for the slots
+            while True:
+                await self._unpacking.acquire()
+                locked = False
+                try:
+                    with contextlib.suppress(TimeoutError):
+                        async with asyncio.timeout(SLOT_PATIENCE):
+                            locked = await lock.acquire()
+                finally:
+                    if not locked:
+                        self._unpacking.release()
+                if locked:
+                    break
+                async with lock:  # something long holds it: wait without a slot
+                    pass
+            try:
+                yield
+            finally:
+                lock.release()
+                self._unpacking.release()
 
     async def remove(self, who: Principal, path: str) -> str:
         """Return "personal" or "shared": what was removed."""
@@ -131,11 +153,17 @@ class TreeService:
 
         def work(who: Principal) -> str:
             view, target = locate(who)
-            view.location(target).tree.remove(target.parts, recursive=True)
-            self._files.invalidate_usage(who.tenant)
-            if target.read_only:
-                view.catalog.invalidate()
-                view.catalog.shared_skills(fresh=True)  # here, so readers do not wait
+            try:
+                tree = view.location(target).tree
+                if tree.stat(target.parts).kind == "dir":
+                    discard(tree, target.parts, self._files.leftovers, who.tenant)
+                else:
+                    tree.remove(target.parts, recursive=True)
+            finally:  # a failure may leave part of the folder removed
+                self._files.invalidate_usage(who.tenant)
+                if target.read_only:
+                    view.catalog.invalidate()
+                    view.catalog.shared_skills(fresh=True)  # here, so readers do not wait
             return "shared" if target.read_only else "personal"
 
         async with self._files.lock(who.tenant), self._files.gate.use(who) as current:
@@ -175,8 +203,7 @@ class TreeService:
             if parts[0] not in skill_rules.SKILL_SUBDIRS or (is_file and len(parts) == 1):
                 raise SkillLayout("a skill contains SKILL.md, scripts/, references/ and assets/")
 
-    @staticmethod
-    def _store(tree: FileTree, rule: Upload, archive: Archive) -> None:
+    def _store(self, tenant: str, tree: FileTree, rule: Upload, archive: Archive) -> None:
         """Build the folder next to its destination, then swap it in by renaming."""
         final = rule.target.parts
         parent = final[:-1]
@@ -208,25 +235,18 @@ class TreeService:
             write(final, ())
             return
         staged = (*parent, f"{TEMP_PREFIX}{uuid.uuid4().hex}")
-        old = (*parent, f"{TEMP_PREFIX}{uuid.uuid4().hex}")
+        replaced: Parts | None = None
         try:
             tree.mkdir(staged, parents=False, private=private)
             for folder in sorted(archive.folders, key=len):
                 tree.mkdir((*staged, *folder), parents=False, private=private)
             for relative in archive.files:
                 write((*staged, *relative), relative)
-            if existing:
-                tree.rename(final, old[-1])
-            try:
-                tree.rename(staged, final[-1])
-            except BaseException:
-                if existing:
-                    tree.rename(old, final[-1])
-                raise
+            replaced = swap(tree, staged, final, existing=existing is not None)
         finally:
-            for leftover in (staged, old):
-                with contextlib.suppress(NotFound):
-                    tree.remove(leftover, recursive=True)
+            for leftover in (staged, replaced):
+                if leftover:
+                    self._files.leftovers.remove(tenant, tree, leftover)
 
 
 def _writable[T](work: Callable[[], T]) -> T:

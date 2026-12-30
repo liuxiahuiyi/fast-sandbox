@@ -457,7 +457,7 @@ def test_waiting_to_unpack_holds_neither_the_tenant_nor_a_slot(
         store = tree._store
 
         def slow(*args: Any) -> None:
-            if args[0].root.endswith("/alice"):
+            if args[1].root.endswith("/alice"):
                 release.wait(10)
             store(*args)
 
