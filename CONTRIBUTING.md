@@ -5,7 +5,7 @@ uv sync
 uv run ruff check && uv run ruff format --check
 uv run mypy && uv run mypy --platform linux
 uv run lint-imports
-uv run pytest
+uv run pytest --cov
 ```
 
 `tests/test_ui.py` and `tests/test_ui_pages.py` drive the web page in Google Chrome and are skipped without it.
@@ -15,6 +15,8 @@ Dependencies point inwards: `core` imports nothing else from the project, `servi
 
 Changes to path handling, mounts or authentication need a test that fails without them.
 `scripts/verify_sandbox.py` checks the mount layout on a real Linux host or container.
+
+CI fails when line and branch coverage together drop below 95.5 percent.
 
 **Every new or changed line of code needs tests.** Cover the normal path and the boundaries: limits
 (the exact limit, one above and one below), empty and malformed input, and the failure a caller

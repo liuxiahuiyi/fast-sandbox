@@ -29,6 +29,30 @@ useradd --system --create-home --home-dir /home/fast-sandbox fast-sandbox
 A unit file is in `deploy/systemd/`. Ubuntu 23.10 and later restrict unprivileged user
 namespaces; add an AppArmor profile for `bwrap`.
 
+## Data directories
+
+```toml
+[tenancy]
+workspace_root = "/var/lib/fast-sandbox/workspace"   # projects
+tenant_home_root = "/var/lib/fast-sandbox/home"      # users' HOME and shared HOME
+```
+
+Both must be writable by the service user and not by others, and neither may contain the other.
+Deleting a project erases its files; back up `workspace_root` if they must be recoverable.
+`<workspace_root>/_trash` only holds deletions in progress and is emptied at startup.
+The directories below both roots are created as needed: those of a project when it is created,
+those of a user on first use.
+
+Users create projects on the web page. Without it (`ui.enabled = false`), create them on the
+server:
+
+```sh
+fast-sandbox project create --config /etc/fast-sandbox/config.toml demo --user alice [--no-auto-join]
+```
+
+`fast-sandbox skills check [--project demo]` checks the shared skills, and `skills fix` makes
+their scripts executable.
+
 ## Containers
 
 For full isolation a container needs `--security-opt systempaths=unconfined` and
@@ -40,18 +64,22 @@ For full isolation a container needs `--security-opt systempaths=unconfined` and
 
 - Terminate TLS in front of the server and set `public_url` to the external address.
 - Set the request body limit to at least `limits.upload_mb`.
+- Forward the `Authorization` and `X-Project` request headers unchanged.
 - A proxy that redirects to a login page must let `/mcp`, `/healthz` and `/.well-known/oauth-protected-resource/mcp` through unchanged,
   including the `Authorization` header. Keep the login on `/home` and `/api/v1/*`.
 
 ## Administrators and shared content
 
-`[auth] admins = ["name", ...]` lists the users who may upload and delete shared content through
-the [folder API](API.md#folders) or the web UI. The shared directories must then be writable by
-the service user.
+`[auth] admins = ["name", ...]` lists the system administrators. They manage every project, and
+only they may upload and delete the shared HOME. A project's administrators manage its members and
+its `shared` and `shared_skills`, up to `limits.shared_mb` per project. Both use the
+[folder API](API.md#folders) or the web UI.
+
+Any signed-in user can create a project, up to `limits.projects_per_user`.
 
 Shared skills edited directly on the host are re-checked within 5 seconds.
 
-At most 4 `glob`/`grep` searches run at once (2 per tenant) and 2 folder uploads are unpacked at
+At most 4 `glob`/`grep` searches run at once (2 per user) and 2 folder uploads are unpacked at
 once; further requests wait.
 
 Treat an administrator's access token like a root password. Shared HOME entries are read by
@@ -80,8 +108,10 @@ differs from `Host`. These checks stop web pages in a browser, not other machine
 
 ## Security notes
 
-- A static `tenant` gives every authenticated user the same files.
-- Everything in `shared_home` is readable by every tenant, including credentials.
+- Everything in the shared HOME is readable by every user in every project, including credentials.
+- A user's HOME is shared by all their projects: a command in one project can change what
+  commands in another one run.
+- A project with `auto_join` is open to every signed-in user who knows its name.
 - The storage quota is checked before writes and after commands. One command can exceed it,
   so put the data directory on its own partition.
 - Access tokens stay valid until they expire or are revoked. Revoke them when a user leaves.

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +14,10 @@ from fast_sandbox import app, cli
 from fast_sandbox.config import ConfigError, load_config
 
 
-def toml(base: Path, extra: str = "", tenant: str = "dynamic", url: str | None = None) -> Path:
+def toml(base: Path, extra: str = "", url: str | None = None) -> Path:
     path = base / "c.toml"
     path.write_text(
-        f'[tenancy]\nworkspace_root = "{base}/ws"\ntenant = "{tenant}"\n'
-        f'shared_skills_root = "{base}/skills"\n'
+        f'[tenancy]\nworkspace_root = "{base}/ws"\ntenant_home_root = "{base}/homes"\n'
         f'[database]\nurl = "{url or f"sqlite:///{base}/db/fs.db"}"\n'
         f'[audit]\npath = "{base}/log/a.jsonl"\n'
         f'[sandbox]\nallow_degraded = ["proc", "network", "limits"]\n'
@@ -39,10 +40,13 @@ def test_invalid_config(tmp_path: Path, extra: str) -> None:
         load_config(toml(tmp_path, extra))
 
 
-@pytest.mark.parametrize("tenant", ["Alice", "../x", "", "1abc", "a" * 64])
-def test_invalid_static_tenant(tmp_path: Path, tenant: str) -> None:
+@pytest.mark.parametrize("name", ["home_mb", "shared_mb", "projects_per_user"])
+def test_project_limits_have_defaults_and_a_minimum(tmp_path: Path, name: str) -> None:
+    default = {"home_mb": 1024, "shared_mb": 1024, "projects_per_user": 10}[name]
+    assert getattr(load_config(toml(tmp_path)).limits, name) == default
+    assert getattr(load_config(toml(tmp_path, f"[limits]\n{name} = 1\n")).limits, name) == 1
     with pytest.raises(ConfigError):
-        load_config(toml(tmp_path, tenant=tenant))
+        load_config(toml(tmp_path, f"[limits]\n{name} = 0\n"))
 
 
 def test_paths_must_not_overlap(tmp_path: Path) -> None:
@@ -55,9 +59,9 @@ def test_paths_must_not_overlap(tmp_path: Path) -> None:
         return path
 
     for changes in (
-        {"skills": f"{tmp_path}/ws/skills"},  # shared inside the workspace
+        {"homes": f"{tmp_path}/ws/homes"},  # one root inside the other
         {"db/fs.db": f"{tmp_path}/ws/fs.db"},  # database visible to sandboxes
-        {"log/a.jsonl": f"{tmp_path}/skills/a.jsonl"},
+        {"log/a.jsonl": f"{tmp_path}/homes/a.jsonl"},
         {"ws": "relative/ws"},
     ):
         with pytest.raises(ConfigError):
@@ -97,42 +101,53 @@ def test_cli_token(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         assert run_cli("token", "--config", config, *args) == 2
 
 
+def shared_skill(tmp_path: Path, project: str, mode: int) -> Path:
+    skill = tmp_path / "ws" / project / "shared_skills" / "demo"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: d\n---\nbody\n")
+    script = skill / "scripts" / "a.sh"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(mode)
+    return script
+
+
 def test_cli_skills_check_and_fix(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     config = str(toml(tmp_path))
-    script = tmp_path / "skills" / "demo" / "scripts" / "a.sh"
-    script.parent.mkdir(parents=True)
-    (tmp_path / "skills" / "demo" / "SKILL.md").write_text(
-        "---\nname: demo\ndescription: d\n---\nbody\n"
-    )
-    script.write_text("#!/bin/sh\n")
-    script.chmod(0o644)
+    assert run_cli("skills", "check", "--config", config) == 0  # no projects yet
+    broken = shared_skill(tmp_path, "one", 0o644)
+    other = shared_skill(tmp_path, "two", 0o644)
+    (tmp_path / "ws" / "_trash" / "old" / "shared_skills").mkdir(parents=True)
     assert run_cli("skills", "check", "--config", config) == 1
-    assert "not executable" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "one/demo: " in out and "not executable" in out and "_trash" not in out
+    assert run_cli("skills", "fix", "--config", config, "--project", "one") == 0
+    assert os.access(broken, os.X_OK) and not os.access(other, os.X_OK)
+    assert run_cli("skills", "check", "--config", config, "--project", "two") == 1
     assert run_cli("skills", "fix", "--config", config) == 0
-    assert os.access(script, os.X_OK)
+    assert os.access(other, os.X_OK)
+    assert run_cli("skills", "check", "--config", config, "--project", "absent") == 1
+    assert "no such project" in capsys.readouterr().out
 
 
 def test_cli_check_env_and_serve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "skills").mkdir()
-    config = str(toml(tmp_path, tenant="solo"))
+    config = str(toml(tmp_path))
     served: dict[str, Any] = {}
     monkeypatch.setattr("uvicorn.run", lambda asgi, **kw: served.update(kw))
     assert run_cli("check-env", "--config", config) in (0, 1)
-    assert (tmp_path / "ws" / "solo" / "skills").is_dir()  # static tenants exist at startup
+    assert (tmp_path / "ws").is_dir() and (tmp_path / "homes" / "shared_home").is_dir()
     assert run_cli("serve", "--config", config) == 0
     assert served["host"] == "127.0.0.1" and served["proxy_headers"] is False
     assert run_cli("serve", "--config", str(tmp_path / "missing.toml")) == 2
 
 
+@pytest.mark.skipif(os.getuid() == 0, reason="root ignores file permissions")
+def test_data_directories_must_be_writable(tmp_path: Path) -> None:
+    (tmp_path / "ws").mkdir(mode=0o500)
+    with pytest.raises(ConfigError, match="not writable"):
+        app.create_application(load_config(toml(tmp_path)))
+
+
 def test_startup_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "skills").mkdir()
-    text = (
-        toml(tmp_path)
-        .read_text()
-        .replace("[database]", f'shared_root = "{tmp_path}/absent"\n[database]')
-    )
-    with pytest.raises(ConfigError, match="does not exist"):
-        app.create_application(load_config(_write(tmp_path, text)))
     monkeypatch.setattr(app, "service_home", lambda: "/tmp/svc")
     with pytest.raises(ConfigError, match="collides"):
         app.create_application(load_config(toml(tmp_path)))
@@ -147,12 +162,33 @@ def test_startup_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_stale_uploads_are_removed_at_startup(tmp_path: Path) -> None:
-    ws = tmp_path / "ws" / "alice"
+    ws = tmp_path / "ws" / "demo" / "tenants" / "alice"
+    home = tmp_path / "homes" / "shared_home"
     ws.mkdir(parents=True)
+    home.mkdir(parents=True)
     old, fresh, user = ws / ".fs-tmp-old", ws / ".fs-tmp-new", ws / "keep"
-    for path in (old, fresh, user):
+    shared = home / ".fs-tmp-shared"
+    for path in (old, fresh, user, shared):
         path.write_text("x")
-    os.utime(old, (0, 0))
-    os.utime(user, (0, 0))
+    for path in (old, user, shared):
+        os.utime(path, (0, 0))
     app.remove_stale_uploads(load_config(toml(tmp_path)))
-    assert not old.exists() and fresh.exists() and user.exists()
+    assert not old.exists() and not shared.exists() and fresh.exists() and user.exists()
+
+
+def test_cli_project(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = str(toml(tmp_path))
+    create = ("project", "create", "--config", config, "--user", "alice")
+    assert run_cli(*create, "open") == 0
+    assert run_cli(*create, "closed", "--no-auto-join") == 0
+    assert "alice is its administrator" in capsys.readouterr().out
+    assert (tmp_path / "ws" / "closed" / "shared_skills").is_dir()
+    with contextlib.closing(sqlite3.connect(tmp_path / "db" / "fs.db")) as db:
+        projects = dict(db.execute("select name, auto_join from projects"))
+        roles = db.execute("select project, username, role from project_members").fetchall()
+    assert projects == {"open": 1, "closed": 0}
+    assert sorted(roles) == [("closed", "alice", "admin"), ("open", "alice", "admin")]
+    assert '"create_project"' in (tmp_path / "log" / "a.jsonl").read_text()
+    for args in ([*create, "open"], [*create, "Bad Name"],
+                 ["project", "create", "--config", config, "--user", "Bad User", "x"]):  # fmt: skip
+        assert run_cli(*args) == 2

@@ -117,17 +117,21 @@ def build_mcp(services: Services) -> MCPServer[Any]:
     async def ls(path: str, ctx: Context[Any, Any]) -> str:
         async with call(ctx, "ls", {"path": path}) as (who, _):
             entries = await files.ls(who, path)
-            return _dump(
-                [
-                    {
-                        "path": item.path + ("/" if item.entry.kind == "dir" else ""),
-                        "type": item.entry.kind,
-                        "size": item.entry.size,
-                        "modified_at": int(item.entry.mtime),
-                        "read_only": item.read_only,
-                    }
-                    for item in entries
-                ]
+            note = "\n(results truncated; use glob to find the rest)" if entries.truncated else ""
+            return (
+                _dump(
+                    [
+                        {
+                            "path": item.path + ("/" if item.entry.kind == "dir" else ""),
+                            "type": item.entry.kind,
+                            "size": item.entry.size,
+                            "modified_at": int(item.entry.mtime),
+                            "read_only": item.read_only,
+                        }
+                        for item in entries
+                    ]
+                )
+                + note
             )
 
     @server.tool(

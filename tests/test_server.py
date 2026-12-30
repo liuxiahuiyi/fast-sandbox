@@ -30,7 +30,10 @@ def token(server: Server, user: str = "alice", scopes: frozenset[str] = ALL_SCOP
         service, engine = token_service(
             Config.model_validate(
                 {
-                    "tenancy": {"workspace_root": server.base / "workspace"},
+                    "tenancy": {
+                        "workspace_root": server.base / "workspace",
+                        "tenant_home_root": server.base / "home",
+                    },
                     "database": {"url": f"sqlite:///{server.base}/db/fs.db"},
                     "audit": {"path": server.base / "log" / "audit.jsonl"},
                 }
@@ -47,7 +50,7 @@ def token(server: Server, user: str = "alice", scopes: frozenset[str] = ALL_SCOP
 
 def mcp_calls(url: str, credential: str, calls: list[tuple[str, dict[str, Any]]]) -> list[Any]:
     async def go() -> list[Any]:
-        headers = {"Authorization": f"Bearer {credential}"}
+        headers = {"Authorization": f"Bearer {credential}", "X-Project": "demo"}
         async with httpx2.AsyncClient(headers=headers) as http:
             transport = streamable_http_client(f"{url}/mcp", http_client=http)
             async with Client(transport) as client:
@@ -137,7 +140,7 @@ def test_platform_tokens(platform: tuple[Server, rsa.RSAPrivateKey]) -> None:
         server.url, sign(), [("write_file", {"file_path": "/c", "content": "1"})]
     )
     assert not written.is_error
-    assert (server.base / "workspace" / "carol" / "c").read_text() == "1"
+    assert (server.base / "workspace" / "demo" / "tenants" / "carol" / "c").read_text() == "1"
     for bad in (
         sign(aud="https://other/mcp"),
         sign(iss="someone"),
@@ -161,7 +164,7 @@ def session(server: Server, username: str = "alice") -> tuple[httpx.Client, dict
 
         engine = create_database(server.base / "db" / "fs.db")
         try:
-            return await SessionService(SqlSessions(engine), "dynamic").create(username)
+            return await SessionService(SqlSessions(engine)).create(username)
         finally:
             await engine.dispose()
 
@@ -174,22 +177,37 @@ def session(server: Server, username: str = "alice") -> tuple[httpx.Client, dict
 def test_web_ui_files(server: Server) -> None:
     client, headers = session(server)
     upload = {"file": ("报告.txt", b"content\n")}
-    assert client.post("/api/v1/upload?path=/", files=upload, headers=headers).status_code == 201
-    assert client.post("/api/v1/upload?path=/", files=upload, headers=headers).status_code == 409
-    over = client.post("/api/v1/upload?path=/&overwrite=true", files=upload, headers=headers)
+    assert (
+        client.post(
+            "/api/v1/projects/demo/upload?path=/", files=upload, headers=headers
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            "/api/v1/projects/demo/upload?path=/", files=upload, headers=headers
+        ).status_code
+        == 409
+    )
+    over = client.post(
+        "/api/v1/projects/demo/upload?path=/&overwrite=true", files=upload, headers=headers
+    )
     assert over.status_code == 201
-    listed = [e["name"] for e in client.get("/api/v1/list?path=/").json()["entries"]]
+    listed = [e["name"] for e in client.get("/api/v1/projects/demo/list?path=/").json()["entries"]]
     assert "报告.txt" in listed and "usr" not in listed
-    assert client.get("/api/v1/read?path=/报告.txt").json()["text"] == "content"
-    download = client.get("/api/v1/download?path=/报告.txt")
+    assert client.get("/api/v1/projects/demo/read?path=/报告.txt").json()["text"] == "content"
+    download = client.get("/api/v1/projects/demo/download?path=/报告.txt")
     assert download.content == b"content\n"
     assert download.headers["content-disposition"].startswith("attachment")
-    assert client.post("/api/v1/dirs", json={"path": "/d"}, headers=headers).status_code == 201
-    assert client.delete("/api/v1/tree?path=/d", headers=headers).status_code == 200
+    assert (
+        client.post("/api/v1/projects/demo/dirs", json={"path": "/d"}, headers=headers).status_code
+        == 201
+    )
+    assert client.delete("/api/v1/projects/demo/tree?path=/d", headers=headers).status_code == 200
     for path, status in (("/shared", 403), ("/skills", 403), ("/usr", 404)):
-        response = client.delete(f"/api/v1/tree?path={path}", headers=headers)
+        response = client.delete(f"/api/v1/projects/demo/tree?path={path}", headers=headers)
         assert response.status_code == status, path
-    shared = client.post("/api/v1/upload?path=/shared", files=upload, headers=headers)
+    shared = client.post("/api/v1/projects/demo/upload?path=/shared", files=upload, headers=headers)
     assert shared.status_code == 403
 
 
@@ -219,17 +237,17 @@ def test_unreachable_identity_provider(tmp_path: Path) -> None:
 
 def test_web_ui_security(server: Server) -> None:
     client, headers = session(server)
-    assert httpx.get(f"{server.url}/api/v1/list").status_code == 401
+    assert httpx.get(f"{server.url}/api/v1/projects/demo/list").status_code == 401
     bearer = {"Authorization": f"Bearer {token(server)}"}
     assert httpx.get(f"{server.url}/api/v1/tokens", headers=bearer).status_code == 401
     for bad in ({}, {"Origin": server.url}, {**headers, "Origin": "https://evil.example"}):
-        response = client.post("/api/v1/dirs", json={"path": "/x"}, headers=bad)
+        response = client.post("/api/v1/projects/demo/dirs", json={"path": "/x"}, headers=bad)
         assert response.status_code == 403
     page = client.get("/home")
     assert "default-src 'self'" in page.headers["content-security-policy"]
     assert page.headers["x-content-type-options"] == "nosniff"
     assert client.get("/home/app.js").status_code == 200
-    assert client.get("/api/v1/raw?path=/x.html").status_code == 400
+    assert client.get("/api/v1/projects/demo/raw?path=/x.html").status_code == 400
 
 
 def test_web_ui_tokens(server: Server) -> None:

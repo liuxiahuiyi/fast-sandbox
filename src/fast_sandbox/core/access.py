@@ -6,7 +6,7 @@ link protection is separate and enforced by the file system adapter when a path 
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Set
+from collections.abc import Set
 from dataclasses import dataclass
 from enum import Enum
 
@@ -31,8 +31,9 @@ Parts = tuple[str, ...]
 
 
 class Source(Enum):
-    OWN = "own"  # the tenant's own tree
-    SHARED = "shared"  # the shared directory
+    OWN = "own"  # the tenant's tree in the project
+    HOME = "home"  # the tenant's HOME, the same in every project
+    SHARED = "shared"  # the project's shared directory
     SHARED_SKILL = "shared_skill"
     SHARED_HOME = "shared_home"
 
@@ -41,11 +42,10 @@ class Source(Enum):
 class Target:
     source: Source
     parts: Parts  # relative to the source's root
-    home_index: int = 0  # which shared HOME directory, for SHARED_HOME
 
     @property
     def read_only(self) -> bool:
-        return self.source is not Source.OWN
+        return self.source not in (Source.OWN, Source.HOME)
 
 
 @dataclass(frozen=True)
@@ -78,24 +78,21 @@ class PathRules:
 
     home: Parts
     shared_skills: Set[str]
-    shared_home: Mapping[str, int]
-    has_shared: bool
+    shared_home: Set[str]
 
     def resolve(self, parts: Parts) -> Target:
         """Where a path is read from. Raises ``NotFound`` for reserved names."""
         if parts and parts[0] in RESERVED_NAMES:
             raise NotFound
         if parts and parts[0] == SHARED:
-            if not self.has_shared:
-                raise NotFound
             return Target(Source.SHARED, parts[1:])
         if len(parts) >= 2 and parts[0] == SKILLS and parts[1] in self.shared_skills:
             return Target(Source.SHARED_SKILL, parts[1:])
         depth = len(self.home)
-        if len(parts) > depth and parts[:depth] == self.home:
-            index = self.shared_home.get(parts[depth])
-            if index is not None:
-                return Target(Source.SHARED_HOME, parts[depth:], index)
+        if parts[:depth] == self.home:
+            if len(parts) > depth and parts[depth] in self.shared_home:
+                return Target(Source.SHARED_HOME, parts[depth:])
+            return Target(Source.HOME, parts[depth:])
         return Target(Source.OWN, parts)
 
     def writable(self, parts: Parts) -> Target:
@@ -154,35 +151,43 @@ class PathRules:
         return target, parts[1]
 
     def check_upload(
-        self, scope: str, parent: Parts, name: str, *, is_file: bool, admin: bool
+        self,
+        scope: str,
+        parent: Parts,
+        name: str,
+        *,
+        is_file: bool,
+        admin: bool,
+        project_admin: bool,
     ) -> Upload:
-        """Uploading ``name`` into ``parent``, in the caller's tree or in shared content."""
+        """Uploading ``name`` into ``parent``, in the caller's tree or in shared content.
+
+        The shared directory and skills of a project need a project administrator, the shared
+        HOME, which every project sees, a system administrator (``admin``).
+        """
         if scope not in ("personal", "shared"):
             raise InvalidArgument('scope must be "personal" or "shared"')
-        if scope == "shared" and not admin:
-            raise PermissionDenied("only administrators may change shared content")
         final = (*parent, name)
+        depth = len(self.home)
+        in_home = parent[:depth] == self.home
+        if scope == "shared" and not (admin or (project_admin and not in_home)):
+            raise PermissionDenied("only administrators may change this shared content")
         if self.is_required_directory(final) or final == (SHARED,) or final[0] in RESERVED_NAMES:
             raise Protected
         if any(part.startswith(TEMP_PREFIX) for part in final):
             raise InvalidName
-        depth = len(self.home)
-        in_home = parent[:depth] == self.home
         if is_file and not (scope == "shared" and parent == self.home):
             raise InvalidArgument("the archive must contain one folder")
         if scope == "personal":
             target = self.writable(final)
         elif final[0] == SHARED:
-            if not self.has_shared:
-                raise NotFound("this server has no shared directory")
             target = Target(Source.SHARED, final[1:])
         elif final[0] == SKILLS:
             target = Target(Source.SHARED_SKILL, final[1:])
         elif in_home:
-            index = self.shared_home.get(final[depth], 0)  # new entries go to the first
             if parent != self.home and final[depth] not in self.shared_home:
                 raise NotFound(f"no shared HOME entry: {final[depth]}")
-            target = Target(Source.SHARED_HOME, final[depth:], index)
+            target = Target(Source.SHARED_HOME, final[depth:])
         else:
             raise InvalidArgument("shared uploads go to /shared, /skills or HOME")
         if final[0] != SKILLS:
@@ -195,7 +200,7 @@ class PathRules:
             raise SkillLayout("a skill contains SKILL.md, scripts/, references/ and assets/")
         return Upload(target, requires_skill=final[1], path=final)
 
-    def check_remove(self, parts: Parts, *, admin: bool) -> Target:
+    def check_remove(self, parts: Parts, *, admin: bool, project_admin: bool) -> Target:
         """Removing what the caller sees at ``parts``; shared content needs an administrator."""
         if parts and parts[0] in RESERVED_NAMES:
             raise NotFound
@@ -204,7 +209,7 @@ class PathRules:
         target = self.resolve(parts)
         if not target.read_only:
             return self.check_delete(parts)
-        if not admin:
+        if not (admin or (project_admin and target.source is not Source.SHARED_HOME)):
             raise ReadOnly
         if target.source is Source.SHARED_SKILL and target.parts[1:] == (skills.SKILL_FILE,):
             raise SkillInvalid("SKILL.md cannot be removed; delete the skill directory")

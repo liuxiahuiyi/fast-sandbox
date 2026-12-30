@@ -28,13 +28,13 @@ class Editor(Api):
         return self.get("content", path=path)
 
     def save(self, path: str, content: bytes, version: str) -> httpx.Response:
-        url = f"{self.url}/api/v1/content"
+        url = f"{self.url}/api/v1/projects/demo/content"
         params = {"path": path, "version": version}
         return httpx.put(url, params=params, content=content, headers=self.auth)
 
 
 def file_of(server: Server, path: str, data: bytes = b"old\n") -> Path:
-    target = server.base / "workspace" / "alice" / path
+    target = server.base / "workspace" / "demo" / "tenants" / "alice" / path
     Editor(server).get("list", path="/")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
@@ -126,7 +126,7 @@ def test_skill_rules_apply_when_saving(server: Server) -> None:
     assert api.open("/skills/demo/SKILL.md").json() == opened
     version = api.open("/skills/demo/scripts/a.sh").json()["version"]
     assert api.save("/skills/demo/scripts/a.sh", b"echo 1\n", version).status_code == 200
-    script = server.base / "workspace/alice/skills/demo/scripts/a.sh"
+    script = server.base / "workspace/demo/tenants/alice/skills/demo/scripts/a.sh"
     assert os.access(script, os.X_OK)
 
 
@@ -140,7 +140,7 @@ def test_quota_and_permissions(server: Server) -> None:
     reader = Editor(server, scopes=frozenset({SCOPE_READ}))
     assert reader.open("/small").status_code == 200
     assert reader.save("/small", b"y", version).status_code == 403
-    url = f"{server.url}/api/v1/content?path=/small&version={version}"
+    url = f"{server.url}/api/v1/projects/demo/content?path=/small&version={version}"
     assert httpx.put(url, content=b"y").status_code == 401
     client, headers = session(server)
     assert client.put(url, content=b"y").status_code == 403  # no CSRF token

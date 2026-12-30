@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, MetaData, String, Table
+from sqlalchemy import Boolean, Column, Integer, MetaData, String, Table
 
 metadata = MetaData()
 
@@ -29,7 +29,26 @@ mount_placeholders = Table(
     "mount_placeholders",
     metadata,
     Column("tenant", String(64), primary_key=True),
+    Column("project", String(64), primary_key=True),
     Column("path", String(4096), primary_key=True),
     Column("kind", String(4), nullable=False),
+    Column("created_at", Integer, nullable=False),
+)
+
+projects = Table(
+    "projects",
+    metadata,
+    Column("name", String(64), primary_key=True),
+    Column("auto_join", Boolean, nullable=False),
+    Column("created_by", String(64), nullable=False, index=True),
+    Column("created_at", Integer, nullable=False),
+)
+
+project_members = Table(
+    "project_members",
+    metadata,
+    Column("project", String(64), primary_key=True),
+    Column("username", String(64), primary_key=True, index=True),
+    Column("role", String(8), nullable=False),
     Column("created_at", Integer, nullable=False),
 )

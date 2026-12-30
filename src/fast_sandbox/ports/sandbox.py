@@ -15,6 +15,7 @@ class Mounts:
     shared_root: str | None
     skills: tuple[tuple[str, str], ...] = ()  # (host source, skill name)
     home_entries: tuple[tuple[str, str], ...] = ()  # (host source, entry name)
+    home_root: str | None = None  # mounted at ``home``; None keeps the directory of the root
 
 
 @dataclass(frozen=True)

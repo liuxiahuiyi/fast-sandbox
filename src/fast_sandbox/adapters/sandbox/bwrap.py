@@ -86,6 +86,8 @@ def build_argv(
         argv += ["--ro-bind", mounts.shared_root, "/shared"]
     else:
         argv += ["--tmpfs", "/shared", "--remount-ro", "/shared"]
+    if mounts.home_root:
+        argv += ["--bind", mounts.home_root, mounts.home]
     for source, name in mounts.home_entries:
         argv += ["--ro-bind", source, f"{mounts.home}/{name}"]
 

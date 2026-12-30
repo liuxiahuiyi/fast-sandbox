@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import pwd
@@ -22,10 +23,11 @@ from fast_sandbox.adapters.filesystem.jail import LocalTree
 from fast_sandbox.adapters.sandbox.runtime import CapabilityError, Settings, create_sandbox
 from fast_sandbox.adapters.storage.sql import (
     SqlPlaceholders,
+    SqlProjects,
     SqlSessions,
     SqlTokens,
     create_database,
-    migrate,
+    create_tables,
 )
 from fast_sandbox.config import Config, ConfigError
 from fast_sandbox.core.identity import ALL_SCOPES, Principal, tenant_for
@@ -33,11 +35,14 @@ from fast_sandbox.core.paths import TEMP_PREFIX, split
 from fast_sandbox.interfaces.context import Services
 from fast_sandbox.interfaces.web.app import build_app
 from fast_sandbox.ports.identity import IdentityProvider
+from fast_sandbox.services.audit import audited
 from fast_sandbox.services.authentication import BearerAuthenticator, SessionService, TokenService
 from fast_sandbox.services.execution import ExecutionService
 from fast_sandbox.services.files import FileService
-from fast_sandbox.services.skills import Catalog, check_skill
-from fast_sandbox.services.tenancy import Tenants
+from fast_sandbox.services.gate import ProjectGate
+from fast_sandbox.services.projects import ProjectService
+from fast_sandbox.services.skills import check_skill
+from fast_sandbox.services.tenancy import SHARED_SKILLS, TRASH, Layout
 from fast_sandbox.services.tree import TreeService
 
 log = logging.getLogger(__name__)
@@ -46,8 +51,10 @@ __all__ = [
     "Application",
     "CapabilityError",
     "create_application",
+    "create_project",
     "service_home",
     "skill_report",
+    "skill_roots",
     "token_service",
 ]
 
@@ -72,15 +79,65 @@ class Application:
 
 def token_service(config: Config) -> tuple[TokenService, AsyncEngine]:
     """For the local ``token`` command, without probing the sandbox."""
-    migrate(config.database.path)
+    create_tables(config.database.path)
     engine = create_database(config.database.path)
     return TokenService(SqlTokens(engine), allow_never=config.auth.pat_allow_never), engine
+
+
+def create_project(config: Config, user: str, name: str, *, auto_join: bool) -> None:
+    """For the local ``project`` command: servers without the web page need it too."""
+
+    async def create() -> None:
+        _prepare_directories(config)
+        create_tables(config.database.path)
+        engine = create_database(config.database.path)
+        audit = JsonlAudit(config.audit.path, config.audit.max_mb * 1024 * 1024, config.audit.keep)
+        repository = SqlProjects(engine)
+        projects = ProjectService(
+            repository,
+            SqlPlaceholders(engine),
+            _layout(config),
+            ProjectGate(repository),
+            audit,
+            per_user=config.limits.projects_per_user,
+        )
+        who = Principal(tenant_for(user), user, ALL_SCOPES, "cli", project=name)
+        try:
+            args = {"name": name, "auto_join": auto_join}
+            async with audited(audit, who, "create_project", args):
+                await projects.create(who, name, auto_join)
+        finally:
+            await engine.dispose()
+            audit.close()
+
+    asyncio.run(create())
+
+
+def _layout(config: Config) -> Layout:
+    tenancy = config.tenancy
+    workspace = LocalTree(str(tenancy.workspace_root.resolve()))
+    homes = LocalTree(str(tenancy.tenant_home_root.resolve()))
+    try:
+        return Layout(workspace, homes, LocalTree, split(service_home()))
+    except ValueError as error:
+        raise ConfigError(str(error)) from error
 
 
 def skill_report(root: Path) -> dict[str, str | None]:
     """Problem (or None) of every directory below a skills root."""
     tree = LocalTree(str(root.resolve()))
     return {e.name: check_skill(tree, (e.name,)) for e in tree.listdir(()) if e.kind == "dir"}
+
+
+def skill_roots(config: Config, project: str | None = None) -> dict[str, Path]:
+    """The shared skills directory of every project, or of one."""
+    workspace = config.tenancy.workspace_root
+    if project is None:
+        names = sorted(p.name for p in workspace.glob("*") if p.name != TRASH)
+    else:
+        names = [project]
+    found = {name: workspace / name / SHARED_SKILLS for name in names}
+    return {name: path for name, path in found.items() if path.is_dir()}
 
 
 def _identity_provider(config: Config) -> IdentityProvider | None:
@@ -103,13 +160,10 @@ def _identity_provider(config: Config) -> IdentityProvider | None:
 
 def _prepare_directories(config: Config) -> None:
     tenancy = config.tenancy
-    tenancy.workspace_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    shared = [tenancy.shared_root, tenancy.shared_skills_root, *config.sandbox.shared_home]
-    for directory in filter(None, shared):
-        if not directory.is_dir():
-            raise ConfigError(f"shared directory does not exist: {directory}")
-        if config.auth.admins and not os.access(directory, os.W_OK):
-            log.warning("administrators cannot change %s: not writable", directory)
+    for directory in (tenancy.workspace_root, tenancy.tenant_home_root):
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not os.access(directory, os.W_OK):
+            raise ConfigError(f"directory is not writable: {directory}")
     if os.getuid() == 0:
         log.warning("running as root; prefer an unprivileged service user")
 
@@ -117,9 +171,8 @@ def _prepare_directories(config: Config) -> None:
 def remove_stale_uploads(config: Config) -> None:
     """Temporary files and folders left behind by a killed process."""
     tenancy = config.tenancy
-    roots = [tenancy.workspace_root, tenancy.shared_root, tenancy.shared_skills_root]
     cutoff = time.time() - 3600
-    for root in filter(None, [*roots, *config.sandbox.shared_home]):
+    for root in (tenancy.workspace_root, tenancy.tenant_home_root):
         for directory, folders, files in os.walk(root):
             for name in [*folders, *files]:
                 path = os.path.join(directory, name)
@@ -142,31 +195,25 @@ def remove_stale_uploads(config: Config) -> None:
 def create_application(config: Config) -> Application:
     _prepare_directories(config)
     remove_stale_uploads(config)
-    migrate(config.database.path)
+    create_tables(config.database.path)
     engine = create_database(config.database.path)
     audit = JsonlAudit(config.audit.path, config.audit.max_mb * 1024 * 1024, config.audit.keep)
 
-    tenancy, limits = config.tenancy, config.limits
-    workspace = LocalTree(str(tenancy.workspace_root.resolve()))
-    shared = LocalTree(str(tenancy.shared_root.resolve())) if tenancy.shared_root else None
-    skills = (
-        LocalTree(str(tenancy.shared_skills_root.resolve())) if tenancy.shared_skills_root else None
-    )
-    homes = tuple(LocalTree(str(p.resolve())) for p in config.sandbox.shared_home)
-    try:
-        tenants = Tenants(workspace, LocalTree, split(service_home()))
-    except ValueError as error:
-        raise ConfigError(str(error)) from error
-    if tenancy.tenant != "dynamic":
-        tenants.open(tenancy.tenant)
+    limits = config.limits
+    layout = _layout(config)
 
+    layout.empty_trash()
+    mb = 1024 * 1024
+    projects = SqlProjects(engine)
+    gate = ProjectGate(projects)
     files = FileService(
-        tenants,
-        shared,
-        Catalog(skills, homes),
-        read_max_bytes=limits.read_mb * 1024 * 1024,
-        write_max_bytes=limits.read_mb * 1024 * 1024,  # what a tool can read back
-        storage_max_bytes=limits.storage_mb * 1024 * 1024,
+        layout,
+        gate,
+        read_max_bytes=limits.read_mb * mb,
+        write_max_bytes=limits.read_mb * mb,  # what a tool can read back
+        storage_max_bytes=limits.storage_mb * mb,
+        home_max_bytes=limits.home_mb * mb,
+        max_files=limits.max_files,
     )
     sandbox = create_sandbox(
         Settings(
@@ -180,10 +227,11 @@ def create_application(config: Config) -> Application:
     )
     for name, value in sandbox.report.items():
         log.info("sandbox %s: %s", name, value)
+    placeholders = SqlPlaceholders(engine)
     execution = ExecutionService(
         files,
         sandbox,
-        SqlPlaceholders(engine),
+        placeholders,
         default_timeout=config.sandbox.timeout,
         max_concurrency=config.sandbox.max_concurrency,
         max_per_tenant=config.sandbox.max_per_tenant,
@@ -194,7 +242,7 @@ def create_application(config: Config) -> Application:
         name = config.auth.disabled_user
         anonymous = Principal(
             name,
-            tenant_for(name, tenancy.tenant),
+            tenant_for(name),
             ALL_SCOPES,
             "anonymous",
             admin=name in config.auth.admins,
@@ -218,11 +266,22 @@ def create_application(config: Config) -> Application:
     tokens = TokenService(SqlTokens(engine), allow_never=auth.pat_allow_never)
     services = Services(
         files=files,
-        tree=TreeService(files, max_bytes=limits.upload_mb * 1024 * 1024),
+        tree=TreeService(
+            files, max_bytes=limits.upload_mb * mb, shared_max_bytes=limits.shared_mb * mb
+        ),
         execution=execution,
-        bearer=BearerAuthenticator(tokens, platform, tenancy.tenant, auth.admins),
+        projects=ProjectService(
+            projects,
+            placeholders,
+            layout,
+            gate,
+            audit,
+            per_user=limits.projects_per_user,
+            on_delete=files.forget_project,
+        ),
+        bearer=BearerAuthenticator(tokens, platform, auth.admins),
         tokens=tokens,
-        sessions=SessionService(SqlSessions(engine), tenancy.tenant, admins=auth.admins),
+        sessions=SessionService(SqlSessions(engine), admins=auth.admins),
         audit=audit,
         provider=_identity_provider(config),
         public_url=public_url,

@@ -2,9 +2,12 @@
 // All server data is inserted with textContent; no HTML is built from strings.
 
 const $ = (id) => document.getElementById(id);
-const state = { me: null, path: "/", expanded: new Set(["/"]), previewing: null, editor: null };
+const state = {
+  me: null, projects: [], project: null, view: "files", secret: null,
+  path: "/", expanded: new Set(["/"]), previewing: null, editor: null,
+};
 // Responses can arrive out of order. Each load takes a number; only the newest one is shown.
-const latest = { directory: 0, preview: 0 };
+const latest = { directory: 0, preview: 0, settings: 0, projects: 0 };
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -36,12 +39,26 @@ async function api(path, options = {}) {
     error.status = response.status;
     error.code = data.error;
     if (response.status === 401) showLogin();
+    // Removed from the current project, or it was deleted, while the page was open. A request
+    // of another project, such as one that was just joined or left, says nothing about this one.
+    if (data.message === "no such project" && state.project && path.startsWith(base())) {
+      // Unsaved text stays on screen so that it can be copied elsewhere.
+      if (isDirty()) error.message = `项目 ${state.project.name} 已不可访问，请先复制未保存的内容`;
+      else run(() => reloadProjects(null));
+    }
     throw error;
   }
   return data;
 }
 
 const run = (task) => task().catch((error) => notify(error.message, true));
+// The API of the current project. Operations that take several requests keep the one they began with.
+const base = () => `projects/${encodeURIComponent(state.project.name)}/`;
+const manages = () => state.me.system_admin || state.project.role === "admin";
+// Whether an operation that began in ``project`` (a value of base()) is still being looked at.
+const stillIn = (project) => Boolean(state.project) && base() === project;
+const projectName = (project) => decodeURIComponent(project.split("/")[1]);
+const refresh = async (project) => { if (stillIn(project)) await openDirectory(state.path); };
 const q = encodeURIComponent;
 const parentOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
 const childOf = (dir, name) => (dir === "/" ? "/" : dir + "/") + name;
@@ -72,7 +89,7 @@ async function treeNode(path, name) {
   node.append(row);
   if (open) {
     const children = el("div", "ov-file-tree__children");
-    const { entries } = await api("list?path=" + q(path));
+    const { entries } = await api(base() + "list?path=" + q(path));
     for (const entry of entries.filter((item) => item.type === "dir")) {
       children.append(await treeNode(entry.path, entry.name));
     }
@@ -87,21 +104,35 @@ function canWrite(path) {
   return !within(path, "/shared");
 }
 
-// Where an administrator may upload a folder into shared content.
+// Where the caller may upload a folder into shared content. The shared HOME is seen by every
+// project, so only system administrators change it.
 function isSharedArea(path) {
-  return within(path, "/shared") || within(path, "/skills") || within(path, state.me.home);
+  if (within(path, state.me.home)) return state.me.system_admin;
+  return manages() && (within(path, "/shared") || within(path, "/skills"));
+}
+
+// Entries of this directory that shared content covers: the caller's own copies.
+async function shadowedIn(project, path) {
+  if (path !== "/skills" && path !== state.me.home) return [];
+  const { entries } = await api(project + "shadowed");
+  return entries.filter((entry) => parentOf(entry.path) === path);
 }
 
 async function openDirectory(path) {
   const load = ++latest.directory;
-  const { entries } = await api("list?path=" + q(path));
-  const current = path === "/" ? { read_only: false } : await api("stat?path=" + q(path));
+  const project = base();
+  const { entries, truncated } = await api(project + "list?path=" + q(path));
+  const current = path === "/" ? { read_only: false } : await api(project + "stat?path=" + q(path));
+  const shadowed = await shadowedIn(project, path);
   if (load !== latest.directory) return;
   state.path = path;
   const writable = canWrite(path) && !current.read_only;
   $("upload").hidden = $("new-folder").hidden = !writable;
-  const shareable = state.me.admin && isSharedArea(path);
+  const shareable = isSharedArea(path);
   $("shared-option").hidden = !shareable;
+  $("upload-shared-text").textContent = within(path, state.me.home)
+    ? "上传到共享 HOME（所有项目的所有用户可见）"
+    : "上传到本项目的共享内容（项目成员可见）";
   // /shared only accepts shared uploads; elsewhere personal is the default.
   $("upload-shared").checked = shareable && within(path, "/shared");
   $("upload-shared").disabled = within(path, "/shared");
@@ -119,7 +150,15 @@ async function openDirectory(path) {
   const body = $("entries");
   body.replaceChildren();
   for (const entry of entries) body.append(entryRow(entry));
-  if (!entries.length) {
+  for (const entry of shadowed) body.append(shadowedRow(entry));
+  if (truncated) {
+    const cell = el("td", "ov-empty", `条目过多，仅显示前 ${entries.length} 项`);
+    cell.colSpan = 4;
+    const row = el("tr");
+    row.append(cell);
+    body.append(row);
+  }
+  if (!entries.length && !shadowed.length) {
     const cell = el("td", "ov-empty", "空目录");
     cell.colSpan = 4;
     const row = el("tr");
@@ -128,6 +167,26 @@ async function openDirectory(path) {
   }
   const tree = await treeNode("/", "/");
   if (load === latest.directory) $("tree").replaceChildren(tree);
+}
+
+// The stored name is unchanged; ".old" only marks the row as the covered copy.
+function shadowedRow(entry) {
+  const row = el("tr", "ov-table__shadowed");
+  const name = el("td");
+  const label = entry.path.slice(entry.path.lastIndexOf("/") + 1) + ".old";
+  name.append(el("span", "", (entry.type === "dir" ? "📁 " : "📄 ") + label),
+    el("span", "ov-badge", "已被共享内容替换，只能删除"));
+  const actions = el("td", "ov-table__actions");
+  const project = base();
+  actions.append(actionButton("删除", async () => {
+    const where = `项目 ${projectName(project)} 中`;
+    if (!confirm(`删除${where}你被遮住的 ${entry.path}？共享内容不受影响。此操作无法撤销。`)) return;
+    await api(project + "shadowed?path=" + q(entry.path), { method: "DELETE" });
+    await refresh(project);
+  }, true));
+  row.append(name, el("td", "", formatSize(entry.size)),
+    el("td", "", formatTime(entry.modified_at)), actions);
+  return row;
 }
 
 function entryRow(entry) {
@@ -153,12 +212,14 @@ function entryRow(entry) {
   const actions = el("td", "ov-table__actions");
   if (entry.type === "file") {
     const link = el("a", "ov-button ov-button--link", "下载");
-    link.href = "/api/v1/download?path=" + q(entry.path);
+    link.href = "/api/v1/" + base() + "download?path=" + q(entry.path);
     actions.append(link);
   }
   const required = ["/skills", "/shared", "/tmp"].includes(entry.path) ||
     within(state.me.home, entry.path);
-  if (!required && (!entry.read_only || state.me.admin)) {
+  const removable = !entry.read_only || state.me.system_admin ||
+    (manages() && !within(entry.path, state.me.home));
+  if (!required && removable) {
     actions.append(actionButton("删除", () => remove(entry), true));
   }
   row.append(name, el("td", "", entry.type === "file" ? formatSize(entry.size) : "-"),
@@ -189,7 +250,8 @@ function closePreview() {
 async function startEditing() {
   const { path } = state.previewing;
   const load = latest.preview;
-  const { text, version } = await api("content?path=" + q(path));
+  const project = base();
+  const { text, version } = await api(project + "content?path=" + q(path));
   if (load !== latest.preview || state.editor) return;
   // A text area only keeps "\n"; remember the file's line ending so saving does not change it.
   const crlf = text.split("\r\n").length - 1;
@@ -200,16 +262,31 @@ async function startEditing() {
   area.spellcheck = false;
   area.value = text;
   $("preview-body").replaceChildren(area);
-  setEditing({ path, version, area, initial: area.value, newline: crlf && !mixed ? "\r\n" : "\n" });
+  setEditing({
+    project, path, version, area, initial: area.value,
+    newline: crlf && !mixed ? "\r\n" : "\n",
+  });
   area.focus();
 }
 
 async function save() {
   const editor = state.editor;
-  if (!editor) return;
+  if (!editor || editor.saving) return;  // a second request would conflict with the first
+  editor.saving = true;
+  let saved;
+  try {
+    saved = await store(editor);
+  } finally {
+    editor.saving = false;
+  }
+  if (saved) await refresh(editor.project);
+}
+
+async function store(editor) {
   const value = editor.area.value;
   const content = value.replace(/\n/g, editor.newline);
-  const send = (version) => api(`content?path=${q(editor.path)}&version=${q(version)}`, {
+  const where = `项目 ${projectName(editor.project)} 中的 ${editor.path}`;
+  const send = (version) => api(`${editor.project}content?path=${q(editor.path)}&version=${q(version)}`, {
     method: "PUT", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: content,
   });
   let saved;
@@ -217,14 +294,23 @@ async function save() {
     saved = await send(editor.version);
   } catch (error) {
     if (error.code !== "CONFLICT") throw error;
-    if (!confirm("文件在你编辑期间被修改或删除。要用你的内容覆盖吗？\n选择取消会保留编辑内容。")) return;
-    saved = await send((await api("content?path=" + q(editor.path))).version);
+    // The editor was closed meanwhile: the user no longer wants this text.
+    if (state.editor !== editor) return notify(where + " 没有保存：它已被修改", true);
+    let current;
+    try {
+      current = await api(editor.project + "content?path=" + q(editor.path));
+    } catch (failure) {
+      if (failure.code !== "NOT_FOUND") throw failure;
+      return notify(where + " 已被删除，请复制内容后新建文件", true);
+    }
+    if (!confirm(`${where} 在你编辑期间被修改。要用你的内容覆盖吗？\n选择取消会保留编辑内容。`)) return;
+    saved = await send(current.version);
   }
   editor.version = saved.version;
   editor.initial = value;
   if (state.editor === editor && state.previewing) state.previewing.size = saved.size;
   notify("已保存");
-  await openDirectory(state.path);
+  return true;
 }
 
 async function preview(entry) {
@@ -238,10 +324,10 @@ async function preview(entry) {
   if (isImage(entry.name)) {
     const image = el("img");
     image.alt = entry.name;
-    image.src = "/api/v1/raw?path=" + q(entry.path);
+    image.src = "/api/v1/" + base() + "raw?path=" + q(entry.path);
     body.append(image);
   } else {
-    const page = await api("read?path=" + q(entry.path) + "&limit=2000");
+    const page = await api(base() + "read?path=" + q(entry.path) + "&limit=2000");
     if (load !== latest.preview) return;
     let text = "二进制文件，请下载查看。";
     if (!page.binary) {
@@ -257,15 +343,23 @@ async function preview(entry) {
 
 async function remove(entry) {
   const what = entry.type === "dir" ? "文件夹及其全部内容" : "文件";
-  const scope = entry.read_only ? "这是共享内容，删除后所有用户都不再可见。" : "";
-  if (!confirm(`删除${what} ${entry.path}？${scope}此操作无法撤销。`)) return;
-  await api("tree?path=" + q(entry.path), { method: "DELETE" });
-  if (state.previewing && within(state.previewing.path, entry.path)) closePreview();
-  await openDirectory(state.path);
+  const scope = !entry.read_only ? "" : within(entry.path, state.me.home)
+    ? "这是共享内容，删除后所有项目的所有用户都不再可见。"
+    : "这是项目共享内容，删除后项目成员都不再可见。";
+  const project = base();
+  const where = `项目 ${projectName(project)} 中的`;
+  if (!confirm(`删除${where}${what} ${entry.path}？${scope}此操作无法撤销。`)) return;
+  await api(project + "tree?path=" + q(entry.path), { method: "DELETE" });
+  // The same path in another project is a different file.
+  if (stillIn(project) && state.previewing && within(state.previewing.path, entry.path)) {
+    closePreview();
+  }
+  await refresh(project);
 }
 
 async function uploadFiles(files) {
   const directory = state.path;
+  const project = base();
   const tooLarge = [];
   for (const file of files) {
     if (file.size > state.me.upload_max_bytes) {
@@ -275,16 +369,18 @@ async function uploadFiles(files) {
     const send = (overwrite) => {
       const form = new FormData();
       form.append("file", file);
-      return api(`upload?path=${q(directory)}&overwrite=${overwrite}`, { method: "POST", body: form });
+      return api(`${project}upload?path=${q(directory)}&overwrite=${overwrite}`,
+        { method: "POST", body: form });
     };
     try {
       await send(false);
     } catch (error) {
       if (error.code !== "ALREADY_EXISTS") throw error;
-      if (confirm(childOf(directory, file.name) + " 已存在，覆盖？")) await send(true);
+      const where = `项目 ${projectName(project)} 中的 ${childOf(directory, file.name)}`;
+      if (confirm(where + " 已存在，覆盖？")) await send(true);
     }
   }
-  await openDirectory(directory);
+  if (stillIn(project)) await openDirectory(directory);
   if (tooLarge.length) notify("超过上传大小上限，未上传：" + tooLarge.join("、"), true);
   else notify("上传完成");
 }
@@ -292,35 +388,40 @@ async function uploadFiles(files) {
 async function uploadFolder(files) {
   if (!files.length) return;
   const directory = state.path;
+  const project = base();
   const shared = !$("shared-option").hidden && $("upload-shared").checked;
   const total = files.reduce((sum, file) => sum + file.size, 0);
   if (total > state.me.upload_max_bytes) return notify("文件夹超过上传大小上限", true);
   const name = files[0].webkitRelativePath.split("/")[0];
-  const what = shared ? "共享目录" : "你的目录";
-  if (!confirm(`上传文件夹 ${name} 到${what} ${directory}？同名文件夹会被整体替换。`)) return;
+  const what = !shared ? "你的目录"
+    : within(directory, state.me.home) ? "共享 HOME" : "项目共享内容";
+  const where = `项目 ${projectName(project)} 的${what} ${directory}`;
+  if (!confirm(`上传文件夹 ${name} 到${where}？同名文件夹会被整体替换。`)) return;
   const entries = [];
   for (const file of files) {
     entries.push({ name: file.webkitRelativePath, data: new Uint8Array(await file.arrayBuffer()) });
   }
   const scope = shared ? "shared" : "personal";
-  await api(`tree?scope=${scope}&path=${q(directory)}`, {
+  await api(`${project}tree?scope=${scope}&path=${q(directory)}`, {
     method: "POST", headers: { "Content-Type": "application/zip" }, body: makeZip(entries),
   });
-  await openDirectory(directory);
+  if (stillIn(project)) await openDirectory(directory);
   notify("上传完成");
 }
 
 // How each tool is told about this server. The formats differ, so copy them exactly (docs/MCP.md).
-function clientSetups(url, secret) {
-  const headers = { Authorization: "Bearer " + secret };
-  const header = `--header "Authorization: Bearer ${secret}"`;
+function clientSetups(url, secret, project) {
+  const headers = { Authorization: "Bearer " + secret, "X-Project": project };
+  const header = `--header "Authorization: Bearer ${secret}" --header "X-Project: ${project}"`;
   return [
     ["Claude Code", "在终端运行：",
       `claude mcp add --transport http sandbox ${url} ${header}`],
     ["Codex", "添加到 ~/.codex/config.toml：",
-      `[mcp_servers.sandbox]\nurl = "${url}"\nhttp_headers = { Authorization = "Bearer ${secret}" }`],
+      `[mcp_servers.sandbox]\nurl = "${url}"\nhttp_headers = ` +
+      `{ Authorization = "Bearer ${secret}", X-Project = "${project}" }`],
     ["OpenCode", "在终端运行：",
-      `opencode mcp add sandbox --url ${url} --header "Authorization=Bearer ${secret}"`],
+      `opencode mcp add sandbox --url ${url} --header "Authorization=Bearer ${secret}" ` +
+      `--header "X-Project=${project}"`],
     ["Trae CLI", "在终端运行：",
       `trae-cli mcp add-json sandbox '${JSON.stringify({ type: "http", url, headers })}'`],
   ];
@@ -331,14 +432,23 @@ function showSetups(setups) {
     const tab = el("button", "ov-tabs__item", name);
     tab.type = "button";
     tab.addEventListener("click", () => {
+      state.client = name;
       for (const other of tabs) other.classList.toggle("ov-tabs__item--active", other === tab);
       $("token-hint").textContent = hint;
       $("token-command").textContent = snippet;
     });
     return tab;
   });
+  const chosen = tabs.find((tab) => tab.textContent === state.client) || tabs[0];
   $("token-clients").replaceChildren(...tabs);
-  tabs[0].click();
+  chosen.click();
+}
+
+// The commands name the project that is selected, so they follow the selection.
+function renderSetups() {
+  if (!state.secret) return;
+  showSetups(clientSetups(state.me.mcp_url, state.secret,
+    state.project ? state.project.name : "<project>"));
 }
 
 async function loadTokens() {
@@ -366,23 +476,165 @@ async function loadTokens() {
   }
 }
 
+async function loadSettings() {
+  const load = ++latest.settings;
+  const project = base();
+  const { members } = await api(project + "members");
+  if (load !== latest.settings || !stillIn(project)) return;
+  $("settings-title").textContent = "项目 " + state.project.name;
+  $("auto-join").checked = state.project.auto_join;
+  const body = $("member-list");
+  body.replaceChildren();
+  for (const member of members) {
+    const role = el("select", "ov-input");
+    for (const [value, label] of [["member", "普通成员"], ["admin", "项目管理员"]]) {
+      const option = el("option", "", label);
+      option.value = value;
+      role.append(option);
+    }
+    role.value = member.role;
+    role.addEventListener("change", () => run(async () => {
+      try {
+        await setRole(project, member.username, role.value);
+      } finally {
+        await reloadProjects(state.project.name);
+      }
+    }));
+    const actions = el("td", "ov-table__actions");
+    actions.append(actionButton("移除", async () => {
+      const open = state.project.auto_join ? "项目允许自动加入，对方下次访问会重新成为成员。" : "";
+      if (!confirm(`从项目 ${projectName(project)} 移除成员 ${member.username}？${open}`)) return;
+      await api(project + "members/" + q(member.username), { method: "DELETE" });
+      await reloadProjects(state.project.name);
+    }, true));
+    const cell = el("td");
+    cell.append(role);
+    const row = el("tr");
+    row.append(el("td", "", member.username), cell, actions);
+    body.append(row);
+  }
+}
+
+const setRole = (project, username, role) =>
+  api(project + "members/" + q(username), { method: "PUT", json: { role } });
+
 function showView(view) {
+  if (view === "settings" && !(state.project && manages())) view = "files";
+  state.view = view;
   for (const tab of document.querySelectorAll(".ov-header .ov-tabs__item")) {
     tab.classList.toggle("ov-tabs__item--active", tab.dataset.view === view);
   }
-  $("files").hidden = view !== "files";
+  $("files").hidden = view !== "files" || !state.project;
+  $("no-project").hidden = view !== "files" || Boolean(state.project);
   $("tokens").hidden = view !== "tokens";
-  run(() => (view === "files" ? openDirectory(state.path) : loadTokens()));
+  $("settings").hidden = view !== "settings";
+  if (view === "tokens") run(loadTokens);
+  else if (view === "settings") run(loadSettings);
+  else if (state.project) run(() => openDirectory(state.path));
+}
+
+// Selecting a project starts at its root with nothing open.
+function selectProject(name) {
+  const project = state.projects.find((item) => item.name === name) || state.projects[0] || null;
+  if (!state.project || !project || state.project.name !== project.name) {
+    latest.directory++;
+    closePreview();
+    state.path = "/";
+    state.expanded = new Set(["/"]);
+    $("entries").replaceChildren();
+    $("tree").replaceChildren();
+    latest.settings++;
+    $("member-list").replaceChildren();
+    $("settings-title").textContent = "";
+  }
+  state.project = project;
+  if (project) localStorage.setItem("fs_project", project.name);
+  $("project").value = project ? project.name : "";
+  $("project").disabled = !project;
+  $("settings-tab").hidden = !(project && manages());
+  renderSetups();
+  showView(state.view);
+}
+
+async function reloadProjects(name) {
+  const load = ++latest.projects;
+  const before = state.project && state.project.name;
+  const { projects } = await api("projects");
+  if (load !== latest.projects) return;  // a newer reload is on its way
+  state.projects = projects;
+  // The user may have switched while waiting; that choice wins.
+  const now = state.project && state.project.name;
+  if (now !== before) name = now;
+  $("project").replaceChildren(...projects.map((project) => {
+    const option = el("option", "", project.name);
+    option.value = project.name;
+    return option;
+  }));
+  selectProject(name);
 }
 
 function showLogin() {
-  $("files").hidden = $("tokens").hidden = true;
+  $("files").hidden = $("tokens").hidden = $("settings").hidden = $("no-project").hidden = true;
+  $("project-bar").hidden = $("project-form").hidden = true;
   $("login").hidden = false;
 }
 
 for (const tab of document.querySelectorAll(".ov-header .ov-tabs__item")) {
   tab.addEventListener("click", () => { if (state.me) showView(tab.dataset.view); });
 }
+$("project").addEventListener("change", () => {
+  if (mayDiscard()) selectProject($("project").value);
+  else $("project").value = state.project.name;
+});
+$("project-new").addEventListener("click", () => { $("project-form").hidden = false; });
+$("project-cancel").addEventListener("click", () => { $("project-form").hidden = true; });
+$("project-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = new FormData(event.target);
+  run(async () => {
+    if (!mayDiscard()) return;
+    const made = await api("projects", { method: "POST", json: {
+      name: form.get("name"), auto_join: form.get("auto_join") !== null,
+    } });
+    $("project-form").hidden = true;
+    event.target.reset();
+    await reloadProjects(made.name);
+    notify("已创建项目 " + made.name);
+  });
+});
+$("project-join").addEventListener("click", () => run(async () => {
+  const name = prompt("要加入的项目名");
+  if (!name || !mayDiscard()) return;
+  const joined = await api(`projects/${q(name)}/join`, { method: "POST" });
+  await reloadProjects(joined.name);
+}));
+$("auto-join").addEventListener("change", () => run(async () => {
+  try {
+    await api(base().slice(0, -1), { method: "PATCH", json: { auto_join: $("auto-join").checked } });
+  } finally {
+    await reloadProjects(state.project.name);
+  }
+}));
+$("project-delete").addEventListener("click", () => run(async () => {
+  const name = state.project.name;
+  const typed = prompt(`删除项目 ${name} 及其中所有用户的文件。输入项目名确认：`);
+  if (typed === null) return;
+  if (typed !== name) return notify("项目名不一致，没有删除", true);
+  const project = base();
+  await api(project.slice(0, -1), { method: "DELETE" });
+  if (stillIn(project)) state.view = "files";
+  await reloadProjects(null);  // the remembered choice: the one switched to, if any
+  notify("已删除项目 " + name);
+}));
+$("member-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = new FormData(event.target);
+  run(async () => {
+    await setRole(base(), form.get("username"), form.get("role"));
+    event.target.reset();
+    await reloadProjects(state.project.name);
+  });
+});
 $("token-forever").addEventListener("change", (event) => { $("token-days").disabled = event.target.checked; });
 $("refresh").addEventListener("click", () => run(() => openDirectory(state.path)));
 $("preview-close").addEventListener("click", () => { if (mayDiscard()) closePreview(); });
@@ -415,8 +667,9 @@ $("folder-input").addEventListener("change", (event) => {
 $("new-folder").addEventListener("click", () => run(async () => {
   const name = prompt("文件夹名称");
   if (!name) return;
-  await api("dirs", { method: "POST", json: { path: childOf(state.path, name) } });
-  await openDirectory(state.path);
+  const project = base();
+  await api(project + "dirs", { method: "POST", json: { path: childOf(state.path, name) } });
+  await refresh(project);
 }));
 $("logout").addEventListener("click", () => run(async () => {
   await api("logout", { method: "POST" });
@@ -431,7 +684,8 @@ $("token-form").addEventListener("submit", (event) => {
       expires_days: $("token-forever").checked ? null : Number(form.get("days")),
     } });
     $("token-value").textContent = token.secret;
-    showSetups(clientSetups(state.me.mcp_url, token.secret));
+    state.secret = token.secret;
+    renderSetups();
     $("token-secret").hidden = false;
     await loadTokens();
   });
@@ -445,8 +699,9 @@ run(async () => {
     throw error;
   }
   $("user").textContent = state.me.username + "（租户 " + state.me.tenant + "）" +
-    (state.me.admin ? " · 管理员" : "");
+    (state.me.system_admin ? " · 系统管理员" : "");
   $("logout").hidden = false;
+  $("project-bar").hidden = false;
   $("token-forever-option").hidden = !state.me.token_never_allowed;
-  showView("files");
+  await reloadProjects(localStorage.getItem("fs_project"));
 });

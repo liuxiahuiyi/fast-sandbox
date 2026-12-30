@@ -82,13 +82,11 @@ class BearerAuthenticator:
         self,
         tokens: TokenService,
         platform: BearerVerifier | None,
-        tenant: str,
         admins: frozenset[str] = frozenset(),
     ) -> None:
         self._admins = admins
         self._tokens = tokens
         self._platform = platform
-        self._tenant = tenant
 
     async def authenticate(self, credential: str) -> Principal:
         if credential.startswith(TOKEN_PREFIX):
@@ -102,8 +100,8 @@ class BearerAuthenticator:
     def _principal(
         self, username: str, scopes: frozenset[str], channel: str, actor: str | None
     ) -> Principal:
-        tenant = tenant_for(username, self._tenant)
-        # A platform can sign any user name, so its tokens never carry the admin role.
+        tenant = tenant_for(username)
+        # A platform can sign any user name, so its tokens never carry an admin role.
         admin = channel == "pat" and username in self._admins
         return Principal(username, tenant, scopes & ALL_SCOPES, channel, actor, admin)
 
@@ -112,17 +110,15 @@ class SessionService:
     def __init__(
         self,
         sessions: SessionRepository,
-        tenant: str,
         ttl_seconds: int = 3600,
         admins: frozenset[str] = frozenset(),
     ) -> None:
         self._admins = admins
         self._sessions = sessions
-        self._tenant = tenant
         self.ttl_seconds = ttl_seconds
 
     async def create(self, username: str) -> str:
-        tenant_for(username, self._tenant)  # refuse names that cannot be a tenant
+        tenant_for(username)  # refuse names that cannot be a tenant
         now = int(time.time())
         await self._sessions.purge_expired(now)
         session_id = secrets.token_urlsafe(32)
@@ -135,7 +131,7 @@ class SessionService:
         session = await self._sessions.get(_hash(session_id)) if session_id else None
         if session is None or session.expires_at <= time.time():
             raise Unauthenticated("not logged in")
-        tenant = tenant_for(session.username, self._tenant)
+        tenant = tenant_for(session.username)
         who = Principal(
             session.username, tenant, ALL_SCOPES, "ui", admin=session.username in self._admins
         )

@@ -36,7 +36,7 @@ from fast_sandbox.core.paths import TEMP_PREFIX
 from fast_sandbox.services import archive
 from tests.conftest import Server, free_port, make_config, serve, write
 
-ALICE = Principal("alice", "alice", ALL_SCOPES, "ui")
+ALICE = Principal("alice", "alice", ALL_SCOPES, "ui", project="demo")
 needs_permissions = pytest.mark.skipif(os.getuid() == 0, reason="root ignores file permissions")
 
 
@@ -48,7 +48,7 @@ def app(tmp_path: Path) -> Iterator[Application]:
 
 
 def tenant(tmp_path: Path) -> Path:
-    return tmp_path / "workspace" / "alice"
+    return tmp_path / "workspace" / "demo" / "tenants" / "alice"
 
 
 # -- audit ----------------------------------------------------------------------
@@ -120,21 +120,26 @@ def chunked(server: Server, target: str, content_type: str, chunks: int, head: b
 
 def test_lying_content_length_does_not_pass_the_limits(server: Server) -> None:
     text = "text/plain"
-    assert chunked(server, "PUT /api/v1/content?path=/a&version=v", text, 40) == 413  # 2.5 MiB
+    assert (
+        chunked(server, "PUT /api/v1/projects/demo/content?path=/a&version=v", text, 40) == 413
+    )  # 2.5 MiB
     head = b'--b\r\nContent-Disposition: form-data; name="file"; filename="f"\r\n\r\n'
     multipart = "multipart/form-data; boundary=b"
-    assert chunked(server, "POST /api/v1/upload?path=/", multipart, 40, head) == 413
-    assert not (server.base / "workspace" / "dev" / "f").exists()
+    assert chunked(server, "POST /api/v1/projects/demo/upload?path=/", multipart, 40, head) == 413
+    assert not (server.base / "workspace" / "demo" / "tenants" / "dev" / "f").exists()
 
 
 def test_json_bodies_are_limited(server: Server) -> None:
-    for path in ("/api/v1/dirs", "/api/v1/tokens"):
+    for path in ("/api/v1/projects/demo/dirs", "/api/v1/tokens"):
         big = httpx.post(f"{server.url}{path}", content=b'{"a":"' + b"x" * 70_000 + b'"}')
         assert big.status_code == 413
-    assert chunked(server, "POST /api/v1/dirs", "application/json", 2) == 413
-    deep = httpx.post(f"{server.url}/api/v1/dirs", content=b"[" * 60_000)
+    assert chunked(server, "POST /api/v1/projects/demo/dirs", "application/json", 2) == 413
+    deep = httpx.post(f"{server.url}/api/v1/projects/demo/dirs", content=b"[" * 60_000)
     assert deep.status_code == 400
-    assert httpx.post(f"{server.url}/api/v1/dirs", json={"path": "/ok"}).status_code == 201
+    assert (
+        httpx.post(f"{server.url}/api/v1/projects/demo/dirs", json={"path": "/ok"}).status_code
+        == 201
+    )
 
 
 def test_read_only_tokens_are_refused_before_the_body_is_read(tmp_path: Path) -> None:
@@ -143,9 +148,9 @@ def test_read_only_tokens_are_refused_before_the_body_is_read(tmp_path: Path) ->
         secret, _ = asyncio.run(tokens.create("alice", "r", frozenset({SCOPE_READ})))
         port = int(running.url.rsplit(":", 1)[1])
         for target in (
-            "PUT /api/v1/content?path=/a&version=v",
-            "POST /api/v1/upload?path=/",
-            "POST /api/v1/tree?path=/",
+            "PUT /api/v1/projects/demo/content?path=/a&version=v",
+            "POST /api/v1/projects/demo/upload?path=/",
+            "POST /api/v1/projects/demo/tree?path=/",
         ):
             with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
                 client.sendall(
@@ -181,7 +186,7 @@ def test_a_broken_shared_skill_only_disables_itself(
     app: Application, tmp_path: Path, value: str
 ) -> None:
     skill = f"---\nname: bad\ndescription: {value}\n---\nx\n"
-    write(tmp_path / "shared-skills" / "bad" / "SKILL.md", skill)
+    write(tmp_path / "workspace" / "demo" / "shared_skills" / "bad" / "SKILL.md", skill)
     write(tenant(tmp_path) / "skills" / "mine" / "SKILL.md", skill.replace("bad", "mine"))
 
     async def check() -> None:
@@ -195,7 +200,7 @@ def test_a_broken_shared_skill_only_disables_itself(
 
 @needs_permissions
 def test_an_unreadable_shared_skill_only_disables_itself(app: Application, tmp_path: Path) -> None:
-    skill = tmp_path / "shared-skills" / "locked"
+    skill = tmp_path / "workspace" / "demo" / "shared_skills" / "locked"
     write(skill / "SKILL.md", "---\nname: locked\ndescription: d\n---\nx\n")
     (skill / "SKILL.md").chmod(0)
     try:
@@ -211,7 +216,7 @@ def test_write_succeeds_when_a_command_ends_during_it(
     files = app.services.files
     used = files._used
 
-    def then_a_command_ends(*args: Any) -> int:
+    def then_a_command_ends(*args: Any) -> tuple[int, int]:
         value = used(*args)
         files.invalidate_usage("alice")
         return value
@@ -225,11 +230,11 @@ def test_a_scan_overtaken_by_a_command_is_not_cached(app: Application) -> None:
     files = app.services.files
 
     class Tree:
-        def disk_usage(self) -> int:
+        def usage(self) -> tuple[int, int]:
             files.invalidate_usage("alice")  # the command ends while the tree is scanned
-            return 5
+            return 5, 1
 
-    assert files._used("alice", Tree()) == 5  # type: ignore[arg-type]
+    assert files._used("alice", "demo", Tree()) == (5, 1)  # type: ignore[arg-type]
     assert "alice" not in files._usage
 
 

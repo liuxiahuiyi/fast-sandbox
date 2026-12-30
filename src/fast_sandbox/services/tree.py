@@ -5,17 +5,19 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import uuid
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import IO
 
 from fast_sandbox.core import skills as skill_rules
-from fast_sandbox.core.access import SKILLS, Source, Upload
+from fast_sandbox.core.access import SKILLS, Source, Target, Upload
 from fast_sandbox.core.errors import (
     InvalidName,
     NotDirectory,
     NotFound,
     PathEscape,
+    QuotaExceeded,
     ReadOnly,
     SandboxError,
     SkillInvalid,
@@ -41,36 +43,55 @@ class Uploaded:
 
 
 class TreeService:
-    def __init__(self, files: FileService, *, max_bytes: int) -> None:
+    def __init__(self, files: FileService, *, max_bytes: int, shared_max_bytes: int) -> None:
         self._files = files
         self.max_bytes = max_bytes
-        self._shared_lock = asyncio.Lock()
+        self._shared_max = shared_max_bytes
+        # By project, and "" for the shared HOME.
+        self._shared_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._unpacking = asyncio.Semaphore(MAX_UNPACKING)
 
     async def upload(self, who: Principal, scope: str, path: str, source: IO[bytes]) -> Uploaded:
         who.require(SCOPE_WRITE)
         parent = split(path)
 
-        def work() -> Uploaded:
+        def work(who: Principal) -> Uploaded:
             with contextlib.closing(read_zip(source, self.max_bytes)) as archive:
-                return store(archive)
+                return store(who, archive)
 
-        def store(archive: Archive) -> Uploaded:
-            view = self._files.view(who.tenant)
+        def store(who: Principal, archive: Archive) -> Uploaded:
+            view = self._files.view(who.project, who.tenant)
             rule = view.rules.check_upload(
-                scope, parent, archive.name, is_file=archive.is_file, admin=who.admin
+                scope,
+                parent,
+                archive.name,
+                is_file=archive.is_file,
+                admin=who.admin,
+                project_admin=who.project_admin,
             )
             tree = view.location(rule.target).tree
             relative = [*archive.files, *archive.folders]
             if len(parent) + 1 + max(map(len, relative), default=0) > MAX_DEPTH:
                 raise InvalidName(f"path is deeper than {MAX_DEPTH} levels")
             self._check_skill(view, rule, archive)
-            if scope == "personal":
-                replaced = 0
+            source = rule.target.source
+            if source is not Source.SHARED_HOME:  # only system administrators write there
+                replaced, replaced_entries = 0, 0
                 with contextlib.suppress(NotFound):
-                    if tree.stat(rule.target.parts).kind == "dir":
-                        replaced = tree.disk_usage(rule.target.parts)
-                self._files.require_room(who.tenant, view.own, archive.size - replaced)
+                    current = tree.stat(rule.target.parts)
+                    if current.kind == "dir":
+                        replaced, inside = tree.usage(rule.target.parts)
+                        replaced_entries = inside + 1
+                    else:
+                        replaced = current.size if current.kind == "file" else 0
+                        replaced_entries = 1
+                if scope == "personal":
+                    entries = len(archive.files) + len(archive.folders) + (not archive.is_file)
+                    self._files.require_room(
+                        who, view, source, archive.size - replaced, entries - replaced_entries
+                    )
+                else:
+                    self._require_shared_room(view, archive.size - replaced)
             self._store(tree, rule, archive)
             self._files.invalidate_usage(who.tenant)
             if scope == "shared":
@@ -78,26 +99,48 @@ class TreeService:
             final = join((*parent, archive.name))
             return Uploaded(final, len(archive.files), archive.size, archive.digest())
 
-        lock = self._files.lock(who.tenant) if scope == "personal" else self._shared_lock
-        async with lock, self._unpacking:
-            return await asyncio.to_thread(_writable, work)
+        if scope == "personal":
+            lock = self._files.lock(who.tenant)
+        else:
+            home = split(self._files.home)
+            lock = self._shared_locks["" if parent[: len(home)] == home else who.project]
+        async with lock, self._unpacking, self._files.gate.use(who) as current:
+            return await asyncio.to_thread(_writable, lambda: work(current))
 
     async def remove(self, who: Principal, path: str) -> str:
         """Return "personal" or "shared": what was removed."""
         who.require(SCOPE_WRITE)
         parts = split(path)
 
-        def work() -> str:
-            view = self._files.view(who.tenant)
-            target = view.rules.check_remove(parts, admin=who.admin)
+        def locate(who: Principal) -> tuple[TenantView, Target]:
+            view = self._files.view(who.project, who.tenant)
+            target = view.rules.check_remove(
+                parts, admin=who.admin, project_admin=who.project_admin
+            )
+            return view, target
+
+        def work(who: Principal) -> str:
+            view, target = locate(who)
             view.location(target).tree.remove(target.parts, recursive=True)
             self._files.invalidate_usage(who.tenant)
             if target.read_only:
                 view.catalog.invalidate()
             return "shared" if target.read_only else "personal"
 
-        async with self._files.lock(who.tenant), self._shared_lock:
-            return await asyncio.to_thread(_writable, work)
+        async with self._files.lock(who.tenant), self._files.gate.use(who) as current:
+            _, target = await asyncio.to_thread(locate, current)
+            if not target.read_only:  # the caller's own: no one else needs to wait
+                return await asyncio.to_thread(_writable, lambda: work(current))
+            key = "" if target.source is Source.SHARED_HOME else who.project
+            async with self._shared_locks[key]:
+                return await asyncio.to_thread(_writable, lambda: work(current))
+
+    def _require_shared_room(self, view: TenantView, size: int) -> None:
+        """The shared directory and skills of a project are limited together."""
+        if size > 0:
+            used = view.shared.disk_usage() + view.catalog.skills_tree.disk_usage()
+            if used + size > self._shared_max:
+                raise QuotaExceeded("shared storage quota of the project would be exceeded")
 
     @staticmethod
     def _check_skill(view: TenantView, rule: Upload, archive: Archive) -> None:

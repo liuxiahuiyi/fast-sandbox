@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import threading
 import time
 from dataclasses import dataclass
 
@@ -64,7 +65,6 @@ def _check_contents(tree: FileTree, parts: Parts, *, in_scripts: bool) -> str | 
 @dataclass(frozen=True)
 class SharedEntry:
     name: str
-    source: int  # index of the shared tree that provides it
     kind: str  # "dir" | "file"
 
 
@@ -77,55 +77,68 @@ class _Checked:
     stamp: tuple[float, int]  # of the skill directory itself
     signature: int  # of everything inside it
     usable: bool
-    at: float
+    looked: float  # when reading the files started
+    at: float  # when it finished
 
 
 class Catalog:
     """The shared content that shadows same-named tenant content.
 
     Names are listed on every call, so added and removed skills are seen at once. Validating a
-    skill reads its files, so the result is kept until something in the skill changes.
+    skill reads its files, so the result is kept until something in the skill changes. Callers
+    arriving together wait for one of them to read the files instead of all doing it.
     """
 
-    def __init__(self, skills: FileTree | None, homes: tuple[FileTree, ...]) -> None:
+    def __init__(self, skills: FileTree, home: FileTree) -> None:
         self.skills_tree = skills
-        self.home_trees = homes
+        self.home_tree = home
         self._checked: dict[str, _Checked] = {}
+        self._generation = 0
+        self._lock = threading.Lock()
 
     def invalidate(self) -> None:
         """Forget all results; called after shared content is changed through the server."""
+        self._generation += 1
         self._checked = {}
 
     def shared_skills(self, *, fresh: bool = False) -> set[str]:
         """``fresh`` looks at the files now instead of trusting a recent check."""
-        if self.skills_tree is None:
-            return set()
-        checked: dict[str, _Checked] = {}
-        for entry in self.skills_tree.listdir(()):
-            if entry.kind != "dir" or entry.name.startswith(TEMP_PREFIX):
-                continue
-            with contextlib.suppress(SandboxError):  # removed while being looked at
-                stamp = (entry.mtime, entry.size)
-                checked[entry.name] = self._check(self.skills_tree, entry.name, stamp, fresh)
-        self._checked = checked
+        asked = time.monotonic()
+        with self._lock:
+            generation = self._generation
+            checked: dict[str, _Checked] = {}
+            for entry in self.skills_tree.listdir(()):
+                if entry.kind != "dir" or entry.name.startswith(TEMP_PREFIX):
+                    continue
+                with contextlib.suppress(SandboxError):  # removed while being looked at
+                    stamp = (entry.mtime, entry.size)
+                    checked[entry.name] = self._check(
+                        self.skills_tree, entry.name, stamp, asked if fresh else None
+                    )
+            if generation == self._generation:  # otherwise it may already be stale
+                self._checked = checked
         return {name for name, result in checked.items() if result.usable}
 
-    def _check(self, tree: FileTree, name: str, stamp: tuple[float, int], fresh: bool) -> _Checked:
+    def _check(
+        self, tree: FileTree, name: str, stamp: tuple[float, int], since: float | None
+    ) -> _Checked:
+        """``since``: the files must have been read after this moment."""
         known = self._checked.get(name)
         now = time.monotonic()
-        if known and known.stamp == stamp and not fresh and now - known.at < RECHECK_SECONDS:
-            return known
+        if known and known.stamp == stamp:
+            recent = now - known.at < RECHECK_SECONDS
+            if recent if since is None else known.looked >= since:
+                return known
         signature = tree.signature((name,))
         if known and known.signature == signature:
-            return _Checked(stamp, signature, known.usable, now)
+            return _Checked(stamp, signature, known.usable, now, time.monotonic())
         if problem := check_skill(tree, (name,)):
             log.warning("shared skill %r is skipped: %s", name, problem)
-        return _Checked(stamp, signature, not problem, now)
+        return _Checked(stamp, signature, not problem, now, time.monotonic())
 
     def shared_home(self) -> dict[str, SharedEntry]:
-        found: dict[str, SharedEntry] = {}
-        for index, tree in enumerate(self.home_trees):
-            for entry in tree.listdir(()):
-                if entry.kind in ("dir", "file") and not entry.name.startswith(TEMP_PREFIX):
-                    found.setdefault(entry.name, SharedEntry(entry.name, index, entry.kind))
-        return found
+        return {
+            entry.name: SharedEntry(entry.name, entry.kind)
+            for entry in self.home_tree.listdir(())
+            if entry.kind in ("dir", "file") and not entry.name.startswith(TEMP_PREFIX)
+        }

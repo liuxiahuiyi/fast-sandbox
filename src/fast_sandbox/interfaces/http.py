@@ -7,8 +7,13 @@ from urllib.parse import urlsplit
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from fast_sandbox.core.errors import PermissionDenied, SandboxError, Unauthenticated
-from fast_sandbox.core.identity import ALL_SCOPES
+from fast_sandbox.core.errors import (
+    InvalidArgument,
+    PermissionDenied,
+    SandboxError,
+    Unauthenticated,
+)
+from fast_sandbox.core.identity import ALL_SCOPES, Principal
 from fast_sandbox.interfaces.context import Services
 from fast_sandbox.interfaces.mcp.server import PRINCIPAL_KEY
 
@@ -70,6 +75,13 @@ class Gateway:
         if origin and urlsplit(origin).netloc != host:
             raise PermissionDenied("cross-origin requests are not allowed")
 
+    async def _in_project(self, scope: Scope, who: Principal) -> Principal:
+        """The caller acting in the project the request names."""
+        name = dict(scope["headers"]).get(b"x-project", b"").decode("latin-1").strip()
+        if not name:
+            raise InvalidArgument("send the project name in the X-Project header")
+        return await self.services.projects.enter(who, name)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
@@ -98,13 +110,20 @@ class Gateway:
                 await error_response(error)(scope, receive, send_secured)
                 return
             scope[PRINCIPAL_KEY] = anonymous
+            if scope["path"].rstrip("/") == "/mcp":
+                try:
+                    scope[PRINCIPAL_KEY] = await self._in_project(scope, anonymous)
+                except SandboxError as error:
+                    await error_response(error)(scope, receive, send_secured)
+                    return
         elif scope["path"].rstrip("/") == "/mcp":
             header = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
             kind, _, credential = header.partition(" ")
             try:
                 if kind.lower() != "bearer" or not credential.strip():
                     raise Unauthenticated("a Bearer credential is required")
-                scope[PRINCIPAL_KEY] = await self.services.bearer.authenticate(credential.strip())
+                who = await self.services.bearer.authenticate(credential.strip())
+                scope[PRINCIPAL_KEY] = await self._in_project(scope, who)
             except SandboxError as error:
                 await error_response(error, self.challenge)(scope, receive, send_secured)
                 return

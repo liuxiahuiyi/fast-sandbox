@@ -1,6 +1,6 @@
 # fast-sandbox 设计文档
 
-状态：草案 v0.33
+状态：草案 v0.34
 目标运行环境：Linux 物理机、虚拟机或容器（x86_64 / arm64）。按能力探测适配，见第 8.10 节
 实现语言：Python 3.13（最低支持 3.12），使用 uv 管理依赖与虚拟环境
 内核：bubblewrap（`bwrap` 可执行文件，只通过 `subprocess` 调用，不链接 libbwrap）
@@ -16,9 +16,9 @@ fast-sandbox 是一个轻量级、进程隔离的 agent 沙箱服务，同时提
 1. **MCP server（远程 HTTP）**：通过 Streamable HTTP 暴露 MCP 工具，认证方式为 Bearer 凭据（个人 agent 用 PAT，多租户 agent 平台用签名 JWT）。
 2. **文件工具**：暴露 deepagents filesystem backend 的全部工具：`ls`、`read_file`、`write_file`、`edit_file`、`glob`、`grep`、`delete`。写入类工具全部开放。
 3. **execute 工具**：在沙箱内执行命令。沙箱由 bwrap 提供进程、挂载、网络和用户命名空间隔离。
-4. **多租户**：配置中写死租户名，或写 `dynamic` 由 token 动态决定租户。租户工作区自动创建。
-5. **共享只读目录**：每个租户的根下都有一个 `shared/`，映射到同一个只读目录。
-6. **skills**：共享 skills 对所有租户可见；每个租户还有自己的 skills。两者都必须符合标准 skill 格式，脚本必须可执行。
+4. **多租户与项目**：租户由认证身份决定，一个租户对应一个用户。沙箱按“租户 × 项目”隔离（第 21 章）。工作区自动创建。
+5. **共享只读目录**：沙箱根下有一个 `shared/`，映射到所在项目的只读共享目录。
+6. **skills**：项目的共享 skills 对项目内所有租户可见；每个租户在每个项目中还有自己的 skills。两者都必须符合标准 skill 格式，脚本必须可执行。
 7. **UI**：浏览器中以文件系统方式浏览当前租户的文件，并支持上传、下载、新建文件夹、删除，以及管理个人访问令牌。
 8. **开源工程化**：许可证、CONTRIBUTING、SECURITY、CI、语义化版本、可复现测试。
 
@@ -37,12 +37,17 @@ fast-sandbox 是一个轻量级、进程隔离的 agent 沙箱服务，同时提
 
 | 术语 | 含义 |
 |---|---|
-| 租户根（tenant root） | 租户的工作目录 `<workspace_root>/<tenant_id>/`。文件工具和 execute 中都映射为 `/`。 |
+| 租户（tenant） | 一个经认证的用户，租户名即 username。 |
+| 项目（project） | 隔离单位。有自己的成员、共享目录和共享 skill。见第 21 章。 |
+| 租户根（tenant root） | 租户在某个项目中的工作目录 `<workspace_root>/<project>/tenants/<tenant>/`。文件工具和 execute 中都映射为 `/`。 |
+| 租户 HOME | `<tenant_home_root>/tenants/<tenant>/`，在沙箱中挂到 `$HOME`，同一租户的所有项目共用。 |
 | 主体（principal） | 经 token 认证后的调用方，携带 `sub`、租户、scope。 |
 | 沙箱（sandbox） | 一次 `execute` 调用启动的 bwrap 进程树。每次调用都是新的 namespace。 |
 | 保留名（reserved name） | 租户根下由系统使用的顶层名称，如 `usr`、`etc`、`shared`。这些名称对文件工具和 UI 完全不可见，且不能被用户占用。系统目录只在 execute 中可见。 |
-| 共享目录（shared） | 宿主上的只读目录 `<shared_root>/`，在每个租户的 `/shared/` 下只读可见。 |
-| skills | 符合 agentskills.io 标准的 skill 集合。共享 skill 位于 `<shared_skills_root>/`，租户 skill 位于租户根的 `/skills/`。 |
+| 共享目录（shared） | `<workspace_root>/<project>/shared/`，在该项目每个租户的 `/shared/` 下只读可见。 |
+| skills | 符合 agentskills.io 标准的 skill 集合。共享 skill 位于 `<workspace_root>/<project>/shared_skills/`，租户 skill 位于租户根的 `/skills/`。 |
+| 共享 HOME | `<tenant_home_root>/shared_home/`，其一级条目只读出现在每个租户的 `$HOME` 下，跨项目。 |
+| 系统管理员 | 配置 `[auth] admins` 中的用户。 |
 | 文件操作（fs op） | 由 fast-sandbox 宿主进程直接完成的文件读写，不进入沙箱。 |
 
 ---
@@ -72,14 +77,15 @@ fast-sandbox 是一个轻量级、进程隔离的 agent 沙箱服务，同时提
 │                                        │                    │ subprocess
 └────────────────────────────────────────┼────────────────────┼──────────┘
                                          ▼                    ▼
-              <workspace_root>/<tenant>/   ◀── bind 为沙箱的 /
-              <shared_root>/               ◀── ro-bind 为沙箱的 /shared
+   <workspace_root>/<project>/tenants/<tenant>/  ◀── bind 为沙箱的 /
+   <workspace_root>/<project>/shared/            ◀── ro-bind 为沙箱的 /shared
+   <tenant_home_root>/tenants/<tenant>/          ◀── bind 为沙箱的 $HOME
 ```
 
 请求路径有两条：
 
-- **文件工具与 UI 文件接口**：HTTP → 认证 → 租户解析 → 宿主进程 jail 检查 → 读写租户根。不起 bwrap。
-- **execute**：HTTP → 认证 → 租户解析 → 并发许可 → 准备保留名占位与 skill 挂载 → 构造 bwrap 参数 → 启动沙箱 → 收集输出 → 返回。
+- **文件工具与 UI 文件接口**：HTTP → 认证 → 租户解析 → 项目成员检查 → 宿主进程 jail 检查 → 读写租户根或租户 HOME。不起 bwrap。
+- **execute**：HTTP → 认证 → 租户解析 → 项目成员检查 → 并发许可 → 准备保留名占位与 skill 挂载 → 构造 bwrap 参数 → 启动沙箱 → 收集输出 → 返回。
 
 文件工具高频、延迟敏感，每次都起 bwrap 会增加开销。execute 才是任意代码执行的入口，必须放进沙箱。
 
@@ -95,7 +101,7 @@ fast-sandbox 是一个轻量级、进程隔离的 agent 沙箱服务，同时提
 | HTTP | Starlette / FastAPI，uvicorn | 与 MCP SDK 的 ASGI 集成一致。UI 与 MCP 共用进程。 |
 | JWT | PyJWT + JWKS 缓存 | 本地校验签名与 audience，不依赖每次请求回调 IdP。 |
 | 配置 | TOML（`tomllib`）+ pydantic 校验 | 标准库解析，校验失败即启动失败。 |
-| 数据库 | SQLite（v1），SQLAlchemy Core + Alembic | 单机部署不需要独立数据库服务，后续可换后端（第 10.1 节）。 |
+| 数据库 | SQLite（v1），SQLAlchemy Core | 单机部署不需要独立数据库服务，后续可换后端（第 10.1 节）。 |
 | 沙箱 | bubblewrap（系统包安装，按功能探测） | 无 root 进程隔离方案。 |
 | 资源限制 | cgroup v2 委派（systemd `Delegate=yes`） | bwrap 本身不做 CPU、内存、进程数限制。 |
 | 测试 | pytest、hypothesis（路径模糊测试） | 安全相关代码需要性质测试。 |
@@ -115,7 +121,7 @@ fast-sandbox 是一个轻量级、进程隔离的 agent 沙箱服务，同时提
 - **身份源**：部署时选择，通过登录适配器接入（见第 5.1.1 节）。更换身份源时 MCP 侧不变。
 - **统一标识**：配置项 `[auth] user_claim` 指定从登录结果中取哪个字段作为 username，应选择唯一且不会变化的字段。OIDC 常用 `preferred_username` 或 `sub`，按 IdP 文档选择。
 - **租户名**：`tenant = normalize(username)`。规则见第 5.6 节。
-- **结果**：三种入口解析到同一个 username，因此进入同一个 `<workspace_root>/<tenant>/`。
+- **结果**：三种入口解析到同一个 username，因此同一项目中进入同一个租户根，并共用一个租户 HOME。
 
 ### 5.1.1 登录适配器
 
@@ -195,18 +201,18 @@ UI 的登录由 `IdentityProvider` 端口实现，接口为：输入浏览器请
 - 请求的 `Host` 必须是本机或 `public_url` 的主机名，带 `Origin` 时必须与 `Host` 一致，防止浏览器中的其他网页调用本服务。
 - 启动时记录告警，审计记录的 `channel` 为 `anonymous`。
 
-### 5.5 静态租户模式
+### 5.5 静态租户模式（已移除）
 
-`tenant = "alice"` 时，所有通过认证的主体都访问 `alice` 的租户根。租户隔离不起作用，访问控制完全依赖 scope 与 audience。文档中必须写明此点。
+早期版本允许 `tenancy.tenant` 写固定名，让所有人共用一个租户。它与按用户分配项目角色冲突，随项目功能移除。
 
 ### 5.6 租户名规则与动态创建
 
 - `normalize(username)`：username 必须匹配 `^[a-z][a-z0-9_-]{0,62}$`，不通过则拒绝。
 - 不做大小写归一化。含大写字母的 username 直接拒绝，避免大小写不敏感的文件系统上两个名字指向同一目录。
 - 保留名 `.`、`..`、`_system` 不可用作租户名。
-- 租户根为 `<workspace_root>/<tenant>/`。拼接后检查父目录仍是 `workspace_root`。
-- 租户根不存在时自动创建。static 模式在启动时创建，dynamic 模式在首次请求时创建。
-- 创建时的内容见第 6 节（保留名占位、`skills/`、`tmp/`、HOME 目录）。
+- 租户根为 `<workspace_root>/<project>/tenants/<tenant>/`，租户 HOME 为 `<tenant_home_root>/tenants/<tenant>/`。拼接后检查父目录符合预期。
+- 两者不存在时在首次访问时创建。
+- 租户根创建时的内容见第 6 节（保留名占位、`skills/`、`tmp/`、HOME 挂载点）。
 - 谁能创建租户，由谁能拿到凭据决定：UI 登录用户、持有 PAT 的用户、可以签发平台 JWT 的平台。
 
 ### 5.7 agent 平台的集成要求
@@ -240,12 +246,12 @@ UI 的登录由 `IdentityProvider` 端口实现，接口为：输入浏览器请
 
 | 路径 | 文件工具 | execute（沙箱内） | 宿主路径 | 权限 |
 |---|---|---|---|---|
-| `/` 下的用户内容 | 可见，读写 | 可见，读写 | `<workspace_root>/<tenant>/` | 读写 |
-| `/tmp/` | 可见，读写 | 可见，读写 | `<tenant>/tmp/` | 读写，持久化 |
-| HOME（如 `/home/fast-sandbox/`） | 可见，读写 | 可见，读写，为 `$HOME` | `<tenant>/<HOME>/` | 读写，持久化 |
-| `/skills/<own>` | 可见，读写（经写入校验门） | 只读 | `<tenant>/skills/<own>` | 见 7.4 |
-| `/skills/<shared>` | 可见，只读 | 只读 | `<shared_skills_root>/<shared>` | 只读 |
-| `/shared/` | 可见，只读 | 只读 | `<shared_root>/` | 只读 |
+| `/` 下的用户内容 | 可见，读写 | 可见，读写 | 租户根 | 读写 |
+| `/tmp/` | 可见，读写 | 可见，读写 | 租户根的 `tmp/` | 读写，持久化 |
+| HOME（如 `/home/fast-sandbox/`） | 可见，读写 | 可见，读写，为 `$HOME` | 租户 HOME（跨项目） | 读写，持久化 |
+| `/skills/<own>` | 可见，读写（经写入校验门） | 只读 | 租户根的 `skills/<own>` | 见 7.4 |
+| `/skills/<shared>` | 可见，只读 | 只读 | 项目的 `shared_skills/<shared>` | 只读 |
+| `/shared/` | 可见，只读 | 只读 | 项目的 `shared/` | 只读 |
 | `/usr`、`/bin`、`/lib` 等 | 不可见 | 只读 | 宿主系统目录 | 只读 |
 | `/etc`、`/dev`、`/proc` | 不可见 | 受限的只读或虚拟文件系统 | — | — |
 
@@ -276,7 +282,7 @@ usr  bin  sbin  lib  lib64  etc  dev  proc  shared
 
 | 工具 | 主要参数 | 说明 |
 |---|---|---|
-| `ls` | `path` | 列目录，返回名称、类型、大小、修改时间。隐藏保留名。 |
+| `ls` | `path` | 列目录，返回名称、类型、大小、修改时间。隐藏保留名。最多返回 5000 项，超出时注明。 |
 | `read_file` | `file_path`、`offset`、`limit` | 按行读取文本。二进制文件返回元数据。 |
 | `write_file` | `file_path`、`content` | 创建或覆盖文件。父目录不存在时自动创建，`/skills/` 下见第 7.4 节。 |
 | `edit_file` | `file_path`、`old_string`、`new_string`、`replace_all` | 字符串替换。`old_string` 不唯一且 `replace_all=false` 时报错。 |
@@ -343,25 +349,25 @@ v1 文件操作在宿主进程执行。备选方案是每次文件操作也起�
 
 ### 7.1 共享只读目录
 
-宿主上的 `<shared_root>/` 映射到每个租户的 `/shared/`，只读。
+项目的 `shared/` 映射到该项目每个租户的 `/shared/`，只读。下文用 `<shared_root>`、`<shared_skills_root>` 指所在项目的这两个目录。
 
 只读在四层保证：
 
-1. **操作系统权限**：管理员经上传接口写入共享目录（第 20 节），因此服务用户对它可写。
+1. **操作系统权限**：项目管理员或系统管理员经上传接口写入共享目录（第 20 节），因此服务用户对它可写。
 2. **沙箱挂载**：execute 中 `--ro-bind <shared_root> /shared`。
 3. **文件层**：路径以 `/shared/` 开头的写操作直接返回 `READ_ONLY`，不进入写入逻辑。
 4. **UI**：`/shared/` 下禁止上传、新建、删除。
 
-`shared_root` 与 `shared_skills_root` 是两个独立目录，互不嵌套，启动时检查。共享 skill 只出现在 `/skills/`，不出现在 `/shared/`。本节的只读与软链规则两者都适用。
+`shared` 与 `shared_skills` 是项目下的两个独立目录。共享 skill 只出现在 `/skills/`，不出现在 `/shared/`。本节的只读与软链规则两者都适用。
 
 `shared_root` 内禁止符号链接。启动和 `check` 时检查。
 
 ### 7.2 skills 的来源与可见性
 
-- **共享 skill**：`<shared_skills_root>/<name>/`，由管理员维护。
-- **租户 skill**：`<tenant>/skills/<name>/`，由租户通过文件工具创建。
+- **共享 skill**：项目的 `shared_skills/<name>/`，由项目管理员或系统管理员维护。
+- **租户 skill**：租户根的 `skills/<name>/`，由租户通过文件工具创建，只在该项目中可见。
 - 租户的 `/skills/` 视图是两者的并集。共享 skill 对每个租户都可见且只读。
-- 同名时共享优先。租户的同名 skill 被隐藏，但保留在磁盘上，并在 `check` 中报告。
+- 同名时共享优先。租户的同名 skill 被隐藏，但保留在磁盘上，用户可在网页上查看和删除（第 21.7 节）。
 
 execute 中的可见性通过 bwrap 挂载实现。每次 execute 启动前，宿主：
 
@@ -429,8 +435,8 @@ execute 中租户的 `skills/` 是只读挂载。execute 能用 shell 直接写�
 
 环境检查中验证执行权限：
 
-- 承载 `workspace_root`、`shared_root` 和 `shared_skills_root` 的文件系统不能带 `noexec`。
-- `check-env` 在 `workspace_root` 和 `shared_skills_root` 各放一个探测脚本，在沙箱中真正执行一次，确认成功。
+- 承载 `workspace_root` 和 `tenant_home_root` 的文件系统不能带 `noexec`。
+- `check-env` 在两个根目录下各放一个探测脚本，在沙箱中真正执行一次，确认成功。
 
 脚本的解释器必须在沙箱内可用。`/usr` 只读绑定，因此 `#!/usr/bin/env python3`、`#!/bin/sh` 可以运行。依赖 `/usr` 以外路径的脚本，由管理员在宿主上安装，并确保 `check-env` 通过。
 
@@ -455,7 +461,7 @@ execute 中租户的 `skills/` 是只读挂载。execute 能用 shell 直接写�
 
 ### 8.2 bwrap 挂载与参数
 
-以下为示意，具体以 `bwrap.xml` 为准。`<ws>` 是 `workspace_root`，`<t>` 是租户名。
+以下为示意，具体以 `bwrap.xml` 为准。`<ws>` 是 `workspace_root`，`<th>` 是 `tenant_home_root`，`<t>` 是租户名。
 
 ```
 bwrap \                            # 进程启动时加入本次执行的 cgroup，见第 8.4 节
@@ -468,7 +474,7 @@ bwrap \                            # 进程启动时加入本次执行的 cgroup
   --setenv LANG C.UTF-8
   --hostname sandbox
   # 1. 租户根作为沙箱根，必须第一个挂载
-  --bind <ws>/<t> /
+  --bind <ws>/<project>/tenants/<t> /
   # 2. 系统目录只读，目标为占位目录，源为真实路径
   --ro-bind /usr /usr
   --ro-bind /usr/bin /bin
@@ -490,13 +496,13 @@ bwrap \                            # 进程启动时加入本次执行的 cgroup
   --dev /dev
   --proc /proc
   # 5. 租户 skills 只读，再叠加共享 skill
-  --ro-bind <ws>/<t>/skills /skills
-  --ro-bind <shared_skills_root>/<name> /skills/<name>     # 每个有效的共享 skill
+  --ro-bind <ws>/<project>/tenants/<t>/skills /skills
+  --ro-bind <ws>/<project>/shared_skills/<name> /skills/<name>   # 每个有效的共享 skill
   # 6. 共享目录只读
-  --ro-bind <shared_root> /shared
+  --ro-bind <ws>/<project>/shared /shared
   # 7. HOME 与共享条目（第 8.6、8.7 节）
-  --dir <home>
-  --ro-bind <shared_home>/<entry> <home>/<entry>     # 每个共享条目
+  --bind <th>/tenants/<t> <home>
+  --ro-bind <th>/shared_home/<entry> <home>/<entry>     # 每个共享条目
   --chdir /
   --cap-drop ALL
   --seccomp <fd>
@@ -506,7 +512,7 @@ bwrap \                            # 进程启动时加入本次执行的 cgroup
 要点：
 
 - **网络**：`network = "allow"`（默认）允许出站访问，但屏蔽宿主回环和云元数据地址，见第 8.9 节。`network = "deny"` 时只用 `--unshare-all`，沙箱内无网络。
-- **`--bind <ws>/<t> /` 必须第一个**。
+- **租户根的 `--bind` 必须第一个**。
 - **占位目录必须先存在**。宿主在每次 execute 前检查并补建。
 - **系统环境来自宿主**。管理员用发行版包管理器安装所需软件，服务不安装任何包。`required_commands` 列出的命令必须能在沙箱内执行，`check-env` 检查这一点。所有租户共享同一套宿主系统环境。
 - **`/etc` 不绑定整个宿主目录**。最小文件集由 `check-env` 列出。
@@ -514,7 +520,7 @@ bwrap \                            # 进程启动时加入本次执行的 cgroup
 - **不使用 `--bind / /`**。
 - **`--uid`/`--gid`**：在 user namespace 内映射为非 root。服务的宿主用户应为专用系统用户，如 `fast-sandbox`。
 
-Python 实现要求：参数以 `list[str]` 形式传给 `subprocess.run`，禁止拼接 shell 字符串。`<ws>`、`<t>`、`<shared_root>` 等路径在拼接前已经过规范化。
+Python 实现要求：参数以 `list[str]` 形式传给 `subprocess.run`，禁止拼接 shell 字符串。`<ws>`、`<project>`、`<t>` 等路径在拼接前已经过规范化。
 
 ### 8.3 seccomp
 
@@ -540,7 +546,7 @@ bwrap 只做命名空间隔离，不做资源限制。服务以普通用户运�
 
 - 每租户 execute 并发上限为 `max_per_tenant`，默认 2。超出时排队，排队超过 10 秒返回 `QUOTA_EXCEEDED`。
 - 全局并发上限为 `max_concurrency`，默认 8。
-- 租户存储上限为 `[limits].storage_mb`，默认 1 GiB。v1 只做扫描检查：文件工具与上传在写入前检查用量，execute 结束后扫描，超限后拒绝后续写入并告警。
+- 租户存储上限为 `[limits].storage_mb`，默认 1 GiB。v1 只做扫描检查：文件工具与上传在写入前检查用量，execute 结束后扫描，超限后拒绝后续写入并告警。空文件和目录不占字节，另由 `[limits].max_files` 限制个数（含挂载点目录）。
 - 这是弱保证：单次 execute 可以超出上限，甚至写满磁盘并影响所有租户。部署时建议把数据目录放在单独的分区，避免写满系统盘。
 - 硬限制（文件系统项目配额，需要一个 root 权限的助手进程）不在 v1 范围内。
 
@@ -550,20 +556,20 @@ bwrap 只做命名空间隔离，不做资源限制。服务以普通用户运�
 
 - 沙箱内的 `HOME` 与宿主服务用户的 HOME 路径一致，不设配置项。服务启动时从用户数据库读取（`pwd.getpwuid(os.getuid()).pw_dir`），不依赖环境变量 `$HOME`。该路径为 `/`、不是绝对路径，或与 `skills`、`shared`、`tmp` 等系统使用的顶层名称冲突时，拒绝启动。
 - bwrap 进程以宿主的当前用户运行（非特权 user namespace 将该 uid 映射为自身），所以沙箱内的 `HOME` 路径与宿主 `$HOME` 相同，工具按 `~` 找到的缓存目录也一致。
-- 租户根 `<workspace_root>/<tenant>/` 对应沙箱的 `/`。沙箱内的 `${HOME}` 对应宿主的 `<workspace_root>/<tenant>${HOME}`，例如 `${HOME}` 为 `/home/fast-sandbox` 时是 `<workspace_root>/alice/home/fast-sandbox/`。宿主服务用户自己的 `${HOME}` 不挂进沙箱。租户创建时建立该目录，权限 `0700`，execute 启动前检查并补建。
-- HOME 位于租户根内，已随租户根以读写绑定，不单独挂载。
-- execute 中 HOME 是租户的普通目录，可以改名或删除，影响只限该租户。
+- 沙箱内的 `${HOME}` 对应宿主的 `<tenant_home_root>/tenants/<tenant>/`，单独以读写绑定挂载。宿主服务用户自己的 `${HOME}` 不挂进沙箱。该目录权限 `0700`，execute 启动前检查并补建。
+- 租户根中只保留 HOME 路径的空目录作为挂载点。
+- 同一租户的所有项目共用一个 HOME。一个项目中的命令能读写它，修改在其他项目可见，因此项目之间不是完全隔离的。这是为了让工具的登录缓存不必按项目重建。
+- HOME 是独立挂载，沙箱内跨 HOME 边界的 `rename` 返回 `EXDEV`（`mv` 会退化为复制），硬链接失败，HOME 目录本身不能删除或改名。
 - 文件工具和 UI 禁止删除 HOME 及其父目录，也禁止用文件覆盖它们。HOME 内部的内容可以删除。
 - execute 启动前，服务逐级检查 HOME：缺失则重建；某一级是软链或普通文件时，改名挪开后重建。
 - 文件工具和 UI 可见 HOME 目录，包括以 `.` 开头的认证缓存。认证缓存属于敏感数据，由部署方承担这一可见性。
 - HOME 路径不得是保留名（见第 6.2 节）。启动时检查，冲突则拒绝启动。
-- 同一租户的多个 execute 可能并发写入 HOME 下的缓存文件，工具自身的文件锁负责互斥。
+- 同一租户的多个 execute（可能属于不同项目）可能并发写入 HOME 下的缓存文件，工具自身的文件锁负责互斥。
 
 ### 8.7 共享 HOME 子目录（只读）
 
-- 配置项 `[sandbox] shared_home` 列出宿主上的目录。每个目录的一级子目录和文件（下称共享条目），在每次 execute 启动前以只读 bind mount 挂载到沙箱 HOME 下同名的位置。
+- `<tenant_home_root>/shared_home/` 的一级子目录和文件（下称共享条目），在每次 execute 启动前以只读 bind mount 挂载到沙箱 HOME 下同名的位置。所有项目、所有租户相同。
 - 使用 bind mount，不使用软链。软链指向的宿主路径在沙箱内不可见。`shared_home` 中本身是软链的条目跳过。
-- 多个 `shared_home` 目录有同名条目时，配置中靠前的生效。
 - 挂载点由服务在租户 HOME 中创建并记录，类型与来源一致（目录或空文件），清理规则见第 10.1 节。条目在每次 execute 启动前重新枚举。
 
 **共享优先**（与共享 skill 规则相同）：
@@ -576,7 +582,7 @@ bwrap 只做命名空间隔离，不做资源限制。服务以普通用户运�
 | 写、编辑、上传、新建文件夹、删除 | 返回 `READ_ONLY` | 正常执行 |
 | execute | 只读挂载 | 租户目录，可读写 |
 
-- 租户原有的同名内容被遮住，但保留在磁盘上。撤掉共享后恢复可见。
+- 租户原有的同名内容被遮住，但保留在磁盘上。撤掉共享后恢复可见。用户可在网页上查看和删除被遮住的内容（第 21.7 节）。
 - 被共享的工具，租户不能使用自己的账号，也无法刷新 token，过期后由管理员更新。没有共享的工具不受影响。
 - execute 启动前，若租户的同名路径是软链，或类型与共享条目不同，服务把它改名挪开，否则 bwrap 会启动失败。判断使用不跟随软链的 `lstat`。
 
@@ -591,51 +597,31 @@ bwrap 只做命名空间隔离，不做资源限制。服务以普通用户运�
 
 ```toml
 [tenancy]
-workspace_root = "/var/lib/fast-sandbox/workspace"
-shared_root    = "/var/lib/fast-sandbox/shared"
-shared_skills_root = "/var/lib/fast-sandbox/shared-skills"
+workspace_root   = "/var/lib/fast-sandbox/workspace"
+tenant_home_root = "/var/lib/fast-sandbox/home"
 
 [sandbox]
-shared_home = ["/var/lib/fast-sandbox/shared-home"]
-network     = "allow"
+network = "allow"
 ```
 
-**宿主目录**（`alice` 为租户名）：
-
-```
-/var/lib/fast-sandbox/
-├── workspace/                      # workspace_root
-│   └── alice/                      # 租户根
-│       ├── skills/                 # 受保护，可为空
-│       │   └── my-skill/
-│       ├── home/fast-sandbox/      # HOME，受文件工具和 UI 保护
-│       ├── tmp/
-│       └── shared/ usr/ bin/ ...   # 挂载占位
-├── shared/                         # shared_root
-│   └── docs/
-├── shared-skills/                  # shared_skills_root
-│   └── pdf-tools/
-└── shared-home/                    # shared_home
-    ├── .mytool/
-    └── .npmrc
-```
+宿主目录见第 21.2 节。下表中 `<ws>` 为 `workspace_root`，`<th>` 为 `tenant_home_root`，项目为 `demo`，租户为 `alice`。
 
 **挂载表**（按执行顺序）：
 
-| # | 配置项 | 宿主路径（源） | 沙箱路径 | bwrap 方式 | execute | 文件工具 / UI |
+| # | 来源 | 宿主路径（源） | 沙箱路径 | bwrap 方式 | execute | 文件工具 / UI |
 |---|---|---|---|---|---|---|
-| 1 | `tenancy.workspace_root` | `workspace/alice` | `/` | `--bind` | 读写 | 读写 |
+| 1 | 租户根 | `<ws>/demo/tenants/alice` | `/` | `--bind` | 读写 | 读写 |
 | 2 | — | `/usr` | `/usr` | `--ro-bind` | 只读 | 不可见 |
 | 3 | — | `/usr/bin`、`/usr/sbin`、`/usr/lib`、`/usr/lib64` | `/bin`、`/sbin`、`/lib`、`/lib64` | `--ro-bind` | 只读 | 不可见 |
 | 4 | — | 空 tmpfs | `/etc` | `--tmpfs` | 临时 | 不可见 |
 | 5 | — | `/etc` 下的 `ld.so.cache`、`resolv.conf`、`hosts`、`nsswitch.conf`、`passwd`、`group`、`ssl`、`pki`、`alternatives` | 同路径 | `--ro-bind`、`--ro-bind-try` | 只读 | 不可见 |
 | 6 | — | 内核 | `/dev`、`/proc` | `--dev`、`--proc` | 虚拟 | 不可见 |
-| 7 | — | `workspace/alice/skills` | `/skills` | `--ro-bind` | 只读 | 读写（写入校验门） |
-| 8 | `tenancy.shared_skills_root` | `shared-skills/pdf-tools` | `/skills/pdf-tools` | `--ro-bind` | 只读 | 只读 |
-| 9 | `tenancy.shared_root` | `shared` | `/shared` | `--ro-bind` | 只读 | 只读 |
-| 10 | —（服务用户的 HOME） | 随 #1 | `/home/fast-sandbox` | `--dir`，不单独挂载 | 读写 | 读写，目录本身不可删 |
-| 11 | `sandbox.shared_home` | `shared-home/.mytool` | `/home/fast-sandbox/.mytool` | `--ro-bind` | 只读 | 只读 |
-| 12 | `sandbox.shared_home` | `shared-home/.npmrc` | `/home/fast-sandbox/.npmrc` | `--ro-bind` | 只读 | 只读 |
+| 7 | 租户根 | `<ws>/demo/tenants/alice/skills` | `/skills` | `--ro-bind` | 只读 | 读写（写入校验门） |
+| 8 | 项目共享 skill | `<ws>/demo/shared_skills/pdf-tools` | `/skills/pdf-tools` | `--ro-bind` | 只读 | 只读 |
+| 9 | 项目共享目录 | `<ws>/demo/shared` | `/shared` | `--ro-bind` | 只读 | 只读 |
+| 10 | 租户 HOME | `<th>/tenants/alice` | `/home/fast-sandbox` | `--bind` | 读写 | 读写，目录本身不可删 |
+| 11 | 共享 HOME | `<th>/shared_home/.mytool` | `/home/fast-sandbox/.mytool` | `--ro-bind` | 只读 | 只读 |
+| 12 | 共享 HOME | `<th>/shared_home/.npmrc` | `/home/fast-sandbox/.npmrc` | `--ro-bind` | 只读 | 只读 |
 
 - `/tmp` 随 #1 挂载，读写并持久化。
 - `sandbox.network`：`allow` 时经 `pasta` 启动并加 `--share-net`，`resolv.conf` 换成生成的文件（第 8.9 节）；`deny` 时两者都不做。
@@ -724,7 +710,7 @@ pasta --config-net --ipv4-only --no-map-gw --quiet \
 
 | 端点 | 方法 | 用途 |
 |---|---|---|
-| `/mcp` | POST、GET、DELETE | MCP Streamable HTTP。 |
+| `/mcp` | POST、GET、DELETE | MCP Streamable HTTP。请求头 `X-Project` 指定项目（第 21.6 节）。 |
 | `/healthz` | GET | 存活检查，无认证。 |
 | `/home` | GET | 浏览器 UI 静态页。 |
 | `/api/v1/...` | GET、POST | UI 使用的 JSON 接口，见第 11 节。 |
@@ -769,29 +755,30 @@ platform_jwks = "https://agent-platform.example.com/.well-known/jwks.json"   # �
 # platform_actor_claim = "act"                # 审计中调用方 agent 所在的 claim
 # pat_allow_never = false                     # 是否允许创建永不过期的访问令牌
 user_claim = "preferred_username"                            # 登录结果中作为 username 的字段
-admins = []                                                  # 可上传到共享目录的用户名
+admins = []                                                  # 系统管理员：管理所有项目和全部共享内容，含共享 HOME
 
 [tenancy]
-tenant = "dynamic"                  # 或固定名，如 "alice"
-workspace_root = "/var/lib/fast-sandbox/workspace"
-shared_root = "/var/lib/fast-sandbox/shared"     # 所有租户只读，管理员经接口写入
-shared_skills_root = "/var/lib/fast-sandbox/shared-skills"   # 一级子目录即共享 skill，权限要求同 shared_root
+workspace_root = "/var/lib/fast-sandbox/workspace"   # 各项目：租户根、共享目录、共享 skill
+tenant_home_root = "/var/lib/fast-sandbox/home"      # 租户 HOME 和共享 HOME
 
 [sandbox]
-shared_home = ["/var/lib/fast-sandbox/shared-home"]   # 每个目录的一级子目录和文件只读挂载到 HOME 下，见第 8.7、8.8 节
 network = "allow"                   # allow（默认，屏蔽宿主回环和云元数据）| deny
 timeout = 60                        # 默认秒数，上限固定为 600
 memory = "512M"
 cpu = "100%"
 max_concurrency = 8                 # 全局并发上限
-max_per_tenant = 2                  # 每租户并发上限
+max_per_tenant = 2                  # 每租户并发上限，跨项目合计
 required_commands = ["sh", "python3"]   # 沙箱内必须可执行，check-env 检查
 allow_degraded = []                 # 可接受的降级："proc"、"network"、"limits"，见第 8.10 节
 
 [limits]
 read_mb = 10
 upload_mb = 100
-storage_mb = 1024                   # 每租户存储上限
+storage_mb = 1024                   # 每个租户在每个项目中的存储上限
+home_mb = 1024                      # 每个租户 HOME 的存储上限
+projects_per_user = 10              # 每个用户最多创建的项目数
+max_files = 200000                  # 每个租户每个项目、以及每个 HOME 的文件和目录数上限
+shared_mb = 1024                    # 每个项目的共享目录与共享 skill 合计上限
 
 [ui]
 enabled = true
@@ -815,8 +802,7 @@ keep = 10                           # 保留的旧文件数，更早的删除
 配置校验：
 
 - pydantic 校验，未知字段报错。
-- `tenancy.tenant` 为 `dynamic` 或合法租户名。
-- `workspace_root`、`shared_root`、`shared_skills_root` 为绝对路径，两个共享目录互不嵌套。启动时检查属主与权限：`workspace_root` 不允许 group 或 other 可写。两个共享目录需对服务用户可写，不允许 group 或 other 写入。
+- `workspace_root`、`tenant_home_root` 为绝对路径且互不嵌套。启动时检查属主与权限：两者需对服务用户可写，不允许 group 或 other 写入。
 - bubblewrap 从 PATH 查找，启动时执行 `bwrap --version`，失败则拒绝启动。
 - `check-env` 检查：`openat2` 可用性、非特权 user namespace、两个目录的 `noexec` 状态、沙箱内探测脚本可执行、保留名与现有内容的冲突。
 
@@ -826,19 +812,21 @@ keep = 10                           # 保留的旧文件数，更早的删除
 
 **配置**：只有 `[database] url` 一项。URL 的协议部分决定后端，v1 只支持 `sqlite`，其他协议启动时报错。以后增加后端时配置结构不变。含密码的连接串从环境变量 `FAST_SANDBOX_DATABASE_URL` 读取，覆盖配置文件。
 
-**分层**：`ports/` 定义仓储接口，业务层只依赖接口。`adapters/storage/` 用 SQLAlchemy Core（异步，SQLite 驱动为 aiosqlite）实现，表结构迁移用 Alembic。接口中不出现某个数据库特有的语法。
+**分层**：`ports/` 定义仓储接口，业务层只依赖接口。`adapters/storage/` 用 SQLAlchemy Core（异步，SQLite 驱动为 aiosqlite）实现，启动时按表结构建立缺少的表，不做结构迁移。接口中不出现某个数据库特有的语法。
 
 **存储内容**：
 
 | 表 | 主要字段 | 用途 |
 |---|---|---|
-| `mount_placeholders` | `tenant`、`path`、`kind`（dir/file）、`created_at` | 清理服务创建的挂载占位 |
+| `mount_placeholders` | `tenant`、`project`（HOME 下的占位为空串）、`path`、`kind`（dir/file）、`created_at` | 清理服务创建的挂载占位 |
+| `projects` | `name`、`auto_join`、`created_by`、`created_at` | 项目 |
+| `project_members` | `project`、`username`、`role`（`admin`/`member`）、`created_at` | 项目角色 |
 | `access_tokens` | `id`、`username`、`name`、`hash`、`scopes`、`expires_at`、`revoked_at`、`last_used_at` | PAT，只存哈希 |
 | `ui_sessions` | `id_hash`、`username`、`csrf_token`、`expires_at` | UI 会话 |
 
 审计日志仍写 JSONL 文件，不入库。
 
-数据库文件位于 `workspace_root`、`shared_root`、`shared_skills_root`、`shared_home` 之外，权限 `0600`，不挂载进任何沙箱。
+数据库文件位于 `workspace_root`、`tenant_home_root` 之外，权限 `0600`，不挂载进任何沙箱。
 
 **占位清理**（共享 skill 与共享 home 相同）：
 
@@ -865,34 +853,17 @@ keep = 10                           # 保留的旧文件数，更早的删除
 
 ### 11.2 接口
 
-| 方法 | 路径 | 用途 | scope |
-|---|---|---|---|
-| GET | `/api/v1/list?path=` | 列目录 | `files.read` |
-| GET | `/api/v1/read?path=&offset=&limit=` | 读文本 | `files.read` |
-| GET | `/api/v1/stat?path=` | 元数据 | `files.read` |
-| GET | `/api/v1/raw?path=` | 图片原始字节（白名单类型 inline） | `files.read` |
-| GET | `/api/v1/download?path=` | 下载，attachment | `files.read` |
-| POST | `/api/v1/upload?path=&overwrite=` | 上传，multipart | `files.write` |
-| POST | `/api/v1/dirs` | 新建文件夹，body `{"path": "...", "parents": false}` | `files.write` |
-| POST | `/api/v1/delete?path=` | 删除文件或文件夹（递归），前端需二次确认 | `files.write` |
+接口清单见第 21.8 节和 `docs/API.md`。
 
-PAT 管理接口：
+PAT 管理接口只接受 UI 会话，Bearer 凭据一律拒绝。只能操作自己的 PAT，他人的 ID 返回 404。创建响应带 `Cache-Control: no-store`。创建和撤销写审计日志。
 
-| 方法 | 路径 | 用途 |
-|---|---|---|
-| GET | `/api/v1/tokens` | 列出当前用户的 PAT，不含明文和哈希 |
-| POST | `/api/v1/tokens` | 创建，body `{"name": "...", "scopes": [...], "expires_days": 90}`，响应带一次明文 |
-| POST | `/api/v1/tokens/{id}/revoke` | 撤销 |
-
-这三个接口只接受 UI 会话，Bearer 凭据一律拒绝。只能操作自己的 PAT，他人的 ID 返回 404。创建响应带 `Cache-Control: no-store`。创建和撤销写审计日志。
-
-所有 POST 必须携带 CSRF token（请求头 `X-CSRF-Token`）并通过 `Origin` 检查。未带 token 或 scope 不足返回 403。
+网页会话的写请求必须携带 CSRF token（请求头 `X-CSRF-Token`）并通过 `Origin` 检查。
 
 ### 11.3 认证与会话
 
 - 登录由 `[ui] login` 指定的适配器完成（见第 5.1.1 节）。各适配器产生同一种会话。
 - 登录后设置 `HttpOnly`、`Secure`、`SameSite=Strict` 的会话 cookie，值为服务端会话 ID。token 不放进浏览器。
-- 会话与租户绑定。切换租户需要重新登录。
+- 会话与租户绑定。切换租户需要重新登录；切换项目不需要。
 - CSRF token 在登录后生成，绑定会话，每个 POST 校验。`SameSite=Strict` 作为纵深防御，不替代 CSRF token。
 
 ### 11.4 上传与下载
@@ -957,7 +928,6 @@ PAT 管理接口：
 - **删除**：支持。删除文件或文件夹，文件夹递归删除，前端弹出二次确认。接口为 `POST /api/v1/delete`，scope 为 `files.write`。`/shared/`、共享 skill 和保留名下禁止删除。
 - **重命名、移动**：v1 不做，后续版本再加。
 - **目录打包 zip 下载**：v1 不做。
-- **静态租户模式**：任何能登录 UI 的用户都能读写该租户。接受此风险，并在 `docs/DEPLOYMENT.md` 中写明。需要角色限制时使用动态租户模式，由 IdP 控制。
 - **上传上限**：100 MiB，可通过 `[limits].upload_mb` 配置。
 
 ---
@@ -972,6 +942,7 @@ PAT 管理接口：
   "request_id": "…",
   "sub": "user-123",
   "tenant": "alice",
+  "project": "demo",
   "channel": "mcp",
   "tool": "execute",
   "args": {"command": "…", "cwd": "/"},
@@ -1062,7 +1033,7 @@ CI：GitHub Actions，`ubuntu-latest` 运行全部测试，另用默认参数和
 
 - MCP 客户端没有浏览器登录态。`/mcp` 不放行时，代理会返回 302 到登录页。
 - 按上述两个路径精确放行，不用通配规则连带放开 `/api/v1`。
-- 代理必须原样转发 `Authorization` 请求头。部署后用一个有效的 PAT 完成一次工具调用来确认。
+- 代理必须原样转发 `Authorization` 和 `X-Project` 请求头。部署后用一个有效的 PAT 完成一次工具调用来确认。
 - 放行的路径仍由 TLS 保护。`/mcp` 上缺少或无效的凭据一律返回 401。
 
 ### 15.2 systemd 单元
@@ -1126,7 +1097,7 @@ fast-sandbox/
 ├── src/fast_sandbox/
 │   ├── __main__.py
 │   ├── app.py                # 组合根：唯一引用 adapters 的模块
-│   ├── cli/                  # serve / check-env / skills
+│   ├── cli/                  # serve / check-env / token / project / skills
 │   ├── config/               # 配置模型与加载
 │   ├── core/                 # 纯领域规则：主体、租户名、路径与保留名、skill 校验
 │   ├── ports/                # 认证、执行器、文件存储、仓储、审计等接口
@@ -1178,13 +1149,12 @@ Apache-2.0，与仓库中已有的 `LICENSE` 一致。bubblewrap 为 LGPL-2.0-or
 - 删除工具暴露，scope 为 `files.write`。
 - UI 登录使用可替换的登录适配器。MCP 凭据为 PAT（个人 agent）和平台签名 JWT（多租户 agent 平台）。
 - 文件操作在宿主进程执行。
-- 租户根为 `<workspace_root>/<tenant>/`，文件工具与 execute 都映射为 `/`。
+- 租户根为 `<workspace_root>/<project>/tenants/<tenant>/`，文件工具与 execute 都映射为 `/`。
 - 保留名占位目录，文件工具隐藏并禁止使用。
 - `/tmp` 持久化到租户目录。
 - execute 中的系统目录只读可见。
 - UI 支持浏览、查看、上传、下载、新建文件夹、删除（二次确认）。重命名、移动、zip 下载 v1 不做。
 - 上传上限 100 MiB。
-- 静态租户模式下 UI 对所有登录用户开放读写，写入部署文档。
 - 前端视觉风格沿用 OpenViking 基线，色值和变量名复制到本项目 CSS，不引入 npm 包。
 
 ---
@@ -1217,7 +1187,7 @@ Apache-2.0，与仓库中已有的 `LICENSE` 一致。bubblewrap 为 LGPL-2.0-or
 
 | 参数 | 说明 |
 |---|---|
-| `scope` | `personal`（默认）写调用者自己的沙箱；`shared` 写共享目录，仅管理员 |
+| `scope` | `personal`（默认）写调用者自己的沙箱；`shared` 写共享内容，权限见第 20.4 节 |
 | `path` | 目标父目录。上传的文件夹成为它的子目录 |
 
 - 认证：`Authorization: Bearer <PAT>`，需要 `sandbox:files.write`。网页会话也可用，需带 CSRF token。
@@ -1232,7 +1202,7 @@ curl -X POST "https://<服务地址>/api/v1/tree?path=/skills" \
   --data-binary @skill.zip                     # 得到 /skills/my-skill/
 ```
 
-管理员上传共享 skill 时加 `scope=shared`。
+项目管理员上传共享 skill 时加 `scope=shared`。下文接口路径省略了 `/api/v1/projects/<project>` 前缀。
 
 ### 20.2.1 删除接口
 
@@ -1280,10 +1250,12 @@ curl -X POST "https://<服务地址>/api/v1/tree?path=/skills" \
 
 ### 20.4 角色
 
-- 配置项 `[auth] admins = ["alice"]` 列出管理员用户名，其余是普通用户。
-- 角色在每次请求时按用户名判断，修改配置并重启后生效。
-- 只有 PAT 和网页会话带管理员角色。平台 JWT 不带，因为平台可以签任意用户名。
-- 普通用户请求 `scope=shared` 返回 403。
+- 项目的 `shared/` 和 `shared_skills/`：本项目的项目管理员和系统管理员可写入、删除。
+- 全局的 `shared_home/`：只有系统管理员可写入、删除。
+- 第 20 章中的“管理员”按上两条理解。
+- 系统管理员按用户名在每次请求时判断，修改配置并重启后生效。
+- 只有 PAT 和网页会话带系统管理员或项目管理员身份。平台 JWT 不带，因为平台可以签任意用户名。
+- 没有相应权限的请求返回 403。
 
 ### 20.5 目标限制
 
@@ -1292,9 +1264,9 @@ curl -X POST "https://<服务地址>/api/v1/tree?path=/skills" \
 | `scope` | `path` | 写入位置 |
 |---|---|---|
 | `personal` | 租户根下任意目录，含 `/skills` | 调用者的租户目录 |
-| `shared` | `/shared` 及其子目录 | `shared_root` |
-| `shared` | `/skills` 及 skill 内子目录 | `shared_skills_root` |
-| `shared` | HOME 及其子目录，如 `/home/fast-sandbox` | `shared_home` |
+| `shared` | `/shared` 及其子目录 | 项目的 `shared/` |
+| `shared` | `/skills` 及 skill 内子目录 | 项目的 `shared_skills/` |
+| `shared` | HOME 及其子目录，如 `/home/fast-sandbox` | 全局的 `shared_home/`，影响所有项目 |
 
 - 最终子目录不能是 `/skills`、`/tmp`、`/shared`、HOME 及其父目录或保留名。
 - `personal` 下不能写入共享内容，包括与共享 skill 同名的目录，返回 `READ_ONLY`。
@@ -1305,8 +1277,6 @@ curl -X POST "https://<服务地址>/api/v1/tree?path=/skills" \
 - `path` 用沙箱内的 HOME 路径。客户端从 `GET /api/v1/me` 的 `home` 字段取得。
 - `path` 为 HOME 时，zip 顶层可以是一个文件夹，也可以是一个文件（如 `.npmrc`），成为一个共享条目。
 - 更深的 `path` 要求所在条目已经存在。
-- 配置了多个 `shared_home` 目录时，已有条目写回提供它的目录，新条目写入第一个目录。
-- `shared_home` 目录需对服务用户可写。
 - 保存的目录权限 `0700`，文件 `0600`（有可执行位的 `0700`），只有服务用户可读。
 
 目标在 `/skills/` 下时走现有的 skill 校验（第 7.3、7.4 节），个人和共享相同：
@@ -1327,11 +1297,166 @@ curl -X POST "https://<服务地址>/api/v1/tree?path=/skills" \
 
 ### 20.7 对共享目录权限的影响
 
-接口要能写共享目录，因此 `shared_root`、`shared_skills_root` 和各 `shared_home` 目录必须对服务用户可写。第 7.1 节的“操作系统权限”这一层不再存在，只读由沙箱只读挂载、文件层和 UI 保证。共享内容对所有租户生效，管理员账号的 PAT 需要按高权限凭据保管。共享 HOME 里放的是凭据和工具配置：所有租户都能读取，工具配置还能决定其他租户执行什么命令。上传前应确认内容可以公开给全部用户。删除或替换共享条目不会让旧凭据失效，撤销需在认证服务端操作。
+接口要能写共享内容，因此这些目录必须对服务用户可写（它们都在两个根目录之下）。第 7.1 节的“操作系统权限”这一层不再存在，只读由沙箱只读挂载、文件层和 UI 保证。共享目录和共享 skill 对项目内所有租户生效，共享 HOME 对所有项目的所有租户生效，管理员账号的 PAT 需要按高权限凭据保管。共享 HOME 里放的是凭据和工具配置：所有租户都能读取，工具配置还能决定其他租户执行什么命令。上传前应确认内容可以公开给全部用户。删除或替换共享条目不会让旧凭据失效，撤销需在认证服务端操作。
 
 ### 20.8 网页
 
-文件页增加“上传文件夹”，浏览器打包后调用同一接口。管理员在 `/shared` 和 `/skills` 下可以选择上传到共享目录。目标子目录已存在时提示将被整体替换。浏览器读不到可执行位。
+文件页增加“上传文件夹”，浏览器打包后调用同一接口。有权限的管理员在 `/shared`、`/skills`（项目管理员、系统管理员）和 HOME（仅系统管理员）下可以选择上传到共享内容。目标子目录已存在时提示将被整体替换。浏览器读不到可执行位。
+
+---
+
+## 21. 项目
+
+### 21.1 目标
+
+隔离单位从租户改为“租户 × 项目”。沙箱内看到的文件系统和原来一致，文件工具和 execute 的行为不变（HOME 成为独立挂载带来的差别见第 8.6 节）。
+
+### 21.2 目录结构
+
+只配置两个根目录：
+
+```
+<workspace_root>/
+├── demo/                       # 项目
+│   ├── tenants/
+│   │   └── alice/              # 租户根，沙箱的 /
+│   │       ├── skills/         # 租户 skill
+│   │       ├── tmp/
+│   │       └── ...             # 用户内容和挂载点
+│   ├── shared/                 # 项目共享目录
+│   └── shared_skills/          # 项目共享 skill
+└── _trash/                     # 正在删除的项目
+
+<tenant_home_root>/
+├── tenants/
+│   └── alice/                  # alice 的 HOME，跨项目
+└── shared_home/                # 共享 HOME，跨项目、跨租户
+```
+
+- `shared/`、`shared_skills/` 在创建项目时建立。租户根和租户 HOME 在首次访问时建立。两个顶层目录及其固定子目录在服务启动时建立。
+- 项目名规则与租户名相同：`^[a-z][a-z0-9_-]{0,62}$`，保留 `.`、`..`、`_system`。创建后不可改名。`_trash` 不符合规则，不会与项目冲突。
+- 共享内容的含义和限制与原来相同，只是共享目录和共享 skill 改为按项目划分。
+
+### 21.3 沙箱视图
+
+租户 `alice` 在项目 `demo` 中的沙箱由以下部分组成（挂载顺序见第 8.8 节）：
+
+| 沙箱路径 | 来源 | 权限 |
+|---|---|---|
+| `/` | `demo` 中 alice 的租户根 | 读写 |
+| `/skills/<name>` | 项目共享 skill，优先于租户同名 skill | 只读 |
+| `/shared` | 项目共享目录 | 只读 |
+| `$HOME` | alice 的租户 HOME | 读写 |
+| `$HOME/<entry>` | 共享 HOME 条目，优先于租户 HOME 中的同名条目 | 只读 |
+
+文件工具在宿主进程中按同一规则把虚拟路径映射到来源目录，每个来源各自做路径 jail 检查。
+
+### 21.4 角色与权限
+
+| 角色 | 说明 |
+|---|---|
+| 系统管理员 | `[auth] admins`。可访问和管理任何项目，不受成员关系限制；唯一能修改共享 HOME 的角色。 |
+| 项目管理员 | 修改本项目的共享目录和共享 skill，管理成员和 `auto_join`，删除项目。创建者自动成为项目管理员。 |
+| 普通成员 | 使用项目：读写自己的文件，读共享内容，执行命令。 |
+
+- 项目属性 `auto_join`，默认 `true`，创建时可指定，项目管理员可修改。为 `true` 时，没有任何角色的用户首次通过 API 或 MCP 访问该项目即成为普通成员。为 `false` 时只能由项目管理员按用户名添加。
+- 项目管理员可以移除成员。移除只删除角色：在 `auto_join` 开启的项目中，该用户下次访问会再次成为成员；要让移除持续生效，需先关闭 `auto_join`。用户的租户根保留。
+- 项目不存在、用户无权访问（非成员且项目未开放），都返回 404 `NOT_FOUND`，不暴露项目是否存在。
+- 项目最后一个项目管理员不能被降级或移除。系统管理员可以先指定新的管理员。
+- 角色在每次请求时读取，并在操作实际执行时（收完请求体、拿到锁、排到命令槽位之后）复查，修改立即生效。项目被删除后同名重建视为另一个项目，删除前收到的请求不会作用于它。
+- 项目管理员不能查看其他成员的个人文件。
+- 共享 skill 和共享文件由项目管理员控制。成员执行项目里的脚本时，脚本能读写成员自己的 HOME（跨项目），因此加入项目意味着信任它的管理员。
+- 令牌的 scope 照常生效：角色决定能访问哪些项目，scope 决定能做什么操作。
+- 平台 JWT 调用者可以自动加入项目，但不具有系统管理员和项目管理员身份，即使该用户本身是管理员。
+
+### 21.5 项目生命周期
+
+- **创建**：任何登录用户，经网页会话；或在服务器上用 `fast-sandbox project create`（未启用网页时使用）。每人最多创建 `[limits] projects_per_user` 个。重名返回 409。
+- **删除**：项目管理员或系统管理员，只能用网页会话。项目中有命令、上传或其他文件操作在进行时返回 409，删除过程中不接受新操作。目录先整体移到 `<workspace_root>/_trash/`，再删除记录和文件，**不可恢复**；移动失败时项目保持原样。删不掉的部分记日志，下次启动再删。租户 HOME 不受影响。
+- **同名重建**：新项目是空的。磁盘上若有无记录的同名项目文件（例如数据库丢失），创建返回 409，文件既不交给新建者也不删除，由运维人员处理。
+- 令牌属于租户，跨项目，签发和撤销不变。
+
+### 21.6 指定项目
+
+- **MCP**：每个 `/mcp` 请求带请求头 `X-Project: <project>`。缺少返回 400。没有默认项目。工具参数不携带项目。端点地址、令牌的 `aud` 和认证元数据不变。前置代理必须原样转发该请求头。
+- **HTTP API**：项目内的接口以 `/api/v1/projects/<project>/` 为前缀。
+
+认证先于项目检查：凭据无效时返回 401，不管项目是否存在。
+
+### 21.7 被遮住的个人内容
+
+与共享内容同名的个人内容（`/skills/<name>`，或 `$HOME/<name>`）在普通视图中不可见：`ls`、读、写、删除、execute 看到的都是共享内容。
+
+- 个人侧不能新建、上传与现有共享内容同名的条目，返回 `READ_ONLY`。`/shared` 整体只读，个人内容不会出现在其下。
+- 遮挡只在管理员后来发布同名共享内容时产生（项目管理员发布共享 skill，系统管理员发布共享 HOME）。被遮住的内容仍占配额。
+- 两个专用接口用于列出和删除它们，只接受网页会话。MCP 和 Bearer 凭据看不到。
+  - `GET /api/v1/projects/<project>/shadowed`：返回路径、类型、大小、修改时间。包含本项目中的个人 skill 和租户 HOME 中的条目。服务创建的空挂载占位不算。
+  - `DELETE /api/v1/projects/<project>/shadowed?path=<路径>`：只删个人内容，不影响共享内容。该租户有命令在运行时返回 409。
+- 网页在对应目录中把它们显示为 `<name>.old`，附说明“已被共享内容替换”，只能删除。磁盘上的名称不变。
+- execute 启动前，若 HOME 中同名条目的类型与共享条目不同，仍按第 8.7 节改名挪开，改名后它是普通的个人内容。
+
+### 21.8 接口
+
+不带项目的接口：
+
+| 接口 | 凭据 | 说明 |
+|---|---|---|
+| `GET /api/v1/me` | 会话、Bearer | 当前用户、是否系统管理员 |
+| `/api/v1/tokens...`、`POST /api/v1/logout` | 会话 | 不变 |
+| `GET /api/v1/projects` | 会话、Bearer | 我有角色的项目及角色；系统管理员看到全部 |
+| `POST /api/v1/projects` | 会话 | 创建，body `{"name": "demo", "auto_join": true}` |
+
+项目内的接口（前缀 `/api/v1/projects/<project>`）：
+
+| 接口 | 凭据 | 权限 |
+|---|---|---|
+| `GET ''` | 会话、Bearer | 成员。项目信息和我的角色 |
+| `POST /join` | 会话 | 开放项目的任何用户 |
+| `PATCH ''` | 会话 | 项目管理员。修改 `auto_join` |
+| `DELETE ''` | 会话 | 项目管理员 |
+| `GET /members` | 会话 | 项目管理员 |
+| `PUT /members/<username>` | 会话 | 项目管理员。body `{"role": "admin"}`，取值 `admin`、`member`；用户可以尚未登录过 |
+| `DELETE /members/<username>` | 会话 | 项目管理员。移除成员 |
+| `GET /list`、`/stat`、`/read`、`/raw`、`/download`、`/content` | 会话、Bearer | 成员，`files.read` |
+| `POST /upload`、`/dirs`、`/tree`，`PUT /content`，`DELETE /tree` | 会话、Bearer | 成员，`files.write`；写共享内容另需第 20.4 节的权限 |
+| `GET /shadowed`、`DELETE /shadowed` | 会话 | 成员 |
+
+表中“项目管理员”都包括系统管理员。原有的无项目前缀的文件接口移除。
+
+### 21.9 配额与并发
+
+- 租户根：每个租户在每个项目中 `[limits] storage_mb`。
+- 租户 HOME：每个租户 `[limits] home_mb`。写 HOME 下的路径计入它。
+- 项目的 `shared/` 与 `shared_skills/` 合计 `[limits] shared_mb`。任何用户都能建项目并上传共享内容，没有上限会占满磁盘。
+- 共享 HOME 只有系统管理员可写，不计配额。
+- 命令并发上限按租户跨项目合计（`max_per_tenant`），全局上限不变。
+- 同一租户的写操作跨项目串行（HOME 是共用的）。HOME 占位的清理要求该租户在任何项目中都没有运行中的命令。
+
+### 21.10 网页
+
+- 顶部项目下拉框与“访问令牌”并列，只列出有权限的项目，记住上次选择。
+- 没有任何项目时，文件区显示“没有任何项目权限，需要先创建或者加入已有项目”。
+- 提供“新建项目”和“加入项目”（输入项目名）。
+- 项目管理员和系统管理员看到“项目设置”页：成员列表和角色修改、按用户名添加、`auto_join`、删除项目。
+- 访问令牌页的安装命令带上当前项目的 `X-Project`；没有项目时用占位符 `<project>`。
+
+### 21.11 审计与数据
+
+- 审计记录增加 `project`。项目创建、删除、加入、角色和设置变更都记录。
+- 数据库新增 `projects`、`project_members` 两张表，`mount_placeholders` 带 `project` 列。
+
+### 21.12 验收
+
+每项都要有测试，包括边界情况。
+
+- 两个项目之间，租户根、共享目录和共享 skill 互不可见；HOME 和共享 HOME 在两个项目中相同。
+- 文件工具与 execute 看到的内容一致。
+- 角色矩阵：四种角色和“无角色”对每个接口和 MCP 的结果；`auto_join` 开和关；不存在与无权限都返回 404。
+- 项目管理员只能修改本项目的共享内容，不能修改共享 HOME 和其他项目；平台 JWT 不具备任何管理员身份。
+- 最后一个项目管理员不能被移除；删除项目后同名重建是空的。
+- 配额按“租户 × 项目”和租户 HOME 分别计算；并发上限跨项目合计。
+- 被遮住的内容只能经网页会话看到和删除；删除不影响共享内容。
+- 项目名不能构造出根目录之外的路径。
 
 ---
 

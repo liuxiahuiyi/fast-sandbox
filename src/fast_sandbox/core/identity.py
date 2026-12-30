@@ -22,7 +22,10 @@ class Principal:
     scopes: frozenset[str]
     channel: str  # "pat" | "platform" | "ui"
     actor: str | None = None
-    admin: bool = False
+    admin: bool = False  # system administrator
+    project: str = ""  # set once the caller has entered a project
+    project_id: int = 0  # which project of that name: a deleted name can be used again
+    project_admin: bool = False
 
     def require(self, scope: str) -> None:
         if scope not in self.scopes:
@@ -33,9 +36,8 @@ def is_tenant_name(name: str) -> bool:
     return _TENANT.fullmatch(name) is not None
 
 
-def tenant_for(username: str, configured: str) -> str:
-    """Map an authenticated username to a tenant. ``configured`` is a fixed name or "dynamic"."""
-    name = username if configured == "dynamic" else configured
-    if not is_tenant_name(name):
+def tenant_for(username: str) -> str:
+    """The tenant of an authenticated user, which is also the name of their directories."""
+    if not is_tenant_name(username):
         raise Unauthenticated("this user name cannot be used as a tenant name")
-    return name
+    return username

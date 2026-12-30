@@ -51,7 +51,7 @@ def outside(server: Server) -> Path:
 def test_upload_and_delete_never_follow_links(server: Server, path: str) -> None:
     api, target = Api(server), outside(server)
     api.upload("/", pack({"real/x": ""}))
-    root = server.base / "workspace" / "alice"
+    root = server.base / "workspace" / "demo" / "tenants" / "alice"
     os.symlink(target, root / "link")
     os.symlink(target, root / "real" / "link")
     assert api.upload(path, pack({"evil/x": "1"})).json()["error"] == "PATH_ESCAPE"
@@ -62,7 +62,7 @@ def test_upload_and_delete_never_follow_links(server: Server, path: str) -> None
 def test_replacing_or_deleting_a_link_leaves_its_target(server: Server) -> None:
     api, target = Api(server), outside(server)
     api.get("list", path="/")
-    root = server.base / "workspace" / "alice"
+    root = server.base / "workspace" / "demo" / "tenants" / "alice"
     os.symlink(target, root / "victim")
     assert api.upload("/", pack({"victim/x": "1"})).json()["error"] == "PATH_ESCAPE"
     api.upload("/", pack({"box/x": ""}))
@@ -76,7 +76,7 @@ def test_replacing_or_deleting_a_link_leaves_its_target(server: Server) -> None:
 
 def test_administrator_delete_does_not_follow_links_in_shared(server: Server) -> None:
     admin, target = Api(server, "root"), outside(server)
-    os.symlink(target, server.base / "shared" / "link")
+    os.symlink(target, server.base / "workspace" / "demo" / "shared" / "link")
     assert admin.delete("/shared/link/secret").json()["error"] == "PATH_ESCAPE"
     assert admin.delete("/shared/link").status_code == 200
     assert (target / "secret").exists()
@@ -103,7 +103,7 @@ def test_deep_folders_never_break_the_server(server: Server, levels: int) -> Non
 def test_deep_tree_made_by_a_command_can_still_be_managed(server: Server) -> None:
     api = Api(server)
     api.get("list", path="/")
-    fd = os.open(server.base / "workspace" / "alice", os.O_RDONLY)
+    fd = os.open(server.base / "workspace" / "demo" / "tenants" / "alice", os.O_RDONLY)
     for name in ["made", *["d"] * 1500]:  # one level at a time, as a shell loop would
         os.mkdir(name, dir_fd=fd)
         fd, previous = os.open(name, os.O_RDONLY, dir_fd=fd), fd
@@ -136,7 +136,7 @@ def test_concurrent_uploads_of_one_folder_leave_one_complete_result(server: Serv
     with ThreadPoolExecutor(6) as pool:
         codes = [r.status_code for r in pool.map(lambda c: api.upload("/", c), versions)]
     assert codes == [201] * 6
-    root = server.base / "workspace" / "alice"
+    root = server.base / "workspace" / "demo" / "tenants" / "alice"
     names = {p.name.split("-")[0] for p in (root / "same").iterdir()}
     assert len(names) == 1 and len(list((root / "same").iterdir())) == 20
     assert not list(root.glob(".fs-tmp-*"))
@@ -155,7 +155,7 @@ def test_concurrent_edits_are_not_lost(server: Server) -> None:
 
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(edit, range(8)))
-    text = (server.base / "workspace" / "alice" / "c").read_text()
+    text = (server.base / "workspace" / "demo" / "tenants" / "alice" / "c").read_text()
     assert text == "".join(f"[{i}]" for i in range(8))
 
 
@@ -170,19 +170,26 @@ def test_platform_token_is_never_administrator(server: Server, key: rsa.RSAPriva
     signed = jwt.encode(claims, key, algorithm="RS256", headers={"kid": "k"})
     headers = {"Authorization": f"Bearer {signed}", "Content-Type": "application/zip"}
     url = f"{server.url}/api/v1"
-    assert httpx.get(f"{url}/me", headers=headers).json()["admin"] is False
+    assert httpx.get(f"{url}/me", headers=headers).json()["system_admin"] is False
     shared = httpx.post(
-        f"{url}/tree?scope=shared&path=/shared", content=pack({"a/x": ""}), headers=headers
+        f"{url}/projects/demo/tree?scope=shared&path=/shared",
+        content=pack({"a/x": ""}),
+        headers=headers,
     )
     assert shared.status_code == 403
-    assert httpx.delete(f"{url}/tree?path=/shared/docs", headers=headers).status_code == 403
+    assert (
+        httpx.delete(f"{url}/projects/demo/tree?path=/shared/docs", headers=headers).status_code
+        == 403
+    )
 
 
 def test_upload_without_a_length_is_refused(server: Server) -> None:
     api = Api(server)
     headers = {**api.auth, "Content-Type": "application/zip"}
     chunks = iter([pack({"a/x": ""})])  # sent chunked, without Content-Length
-    response = httpx.post(f"{server.url}/api/v1/tree?path=/", content=chunks, headers=headers)
+    response = httpx.post(
+        f"{server.url}/api/v1/projects/demo/tree?path=/", content=chunks, headers=headers
+    )
     assert response.status_code == 413
 
 
@@ -228,7 +235,7 @@ def test_traversal_holds_few_descriptors(tmp_path: Path) -> None:
 
 def test_overwriting_near_the_quota(server: Server) -> None:
     api = Api(server)
-    upload = f"{server.url}/api/v1/upload?path=/&overwrite=true"
+    upload = f"{server.url}/api/v1/projects/demo/upload?path=/&overwrite=true"
 
     def put(name: str, size: int) -> int:
         files = {"file": (name, b"0" * size)}

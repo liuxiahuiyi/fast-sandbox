@@ -5,20 +5,24 @@
 - Endpoint: `<public_url>/mcp`, Streamable HTTP, stateless.
 - Every request needs `Authorization: Bearer <token>`: an access token (`fsb_...`) or a JWT
   signed by the configured agent platform. A missing or invalid credential returns HTTP 401.
-- The user comes from the credential. No tool takes a user or tenant argument.
+- Every request needs `X-Project: <project>`. Without it the request returns HTTP 400; a project
+  that does not exist or that you may not use returns 404. In a project with `auto_join`, the first
+  request makes you a member.
+- The user comes from the credential and the project from the header. No tool takes a user or
+  project argument.
 - A development server with `auth.disabled = true` needs no header.
 
 ### Client setup
 
 The web UI shows these with your address and token filled in right after you create a token.
-Replace `https://sandbox.example.com/mcp` and `fsb_...` below. Files that contain the token are
+Replace `https://sandbox.example.com/mcp`, `fsb_...` and the project name `demo` below. Files that contain the token are
 secrets: keep them in your user directory, not in a repository.
 
 **Claude Code**
 
 ```sh
 claude mcp add --transport http sandbox https://sandbox.example.com/mcp \
-    --header "Authorization: Bearer fsb_..."
+    --header "Authorization: Bearer fsb_..." --header "X-Project: demo"
 ```
 
 **Codex**, in `~/.codex/config.toml`:
@@ -26,14 +30,14 @@ claude mcp add --transport http sandbox https://sandbox.example.com/mcp \
 ```toml
 [mcp_servers.sandbox]
 url = "https://sandbox.example.com/mcp"
-http_headers = { Authorization = "Bearer fsb_..." }
+http_headers = { Authorization = "Bearer fsb_...", X-Project = "demo" }
 ```
 
 **OpenCode** (the header is written `KEY=VALUE`, with `=`):
 
 ```sh
 opencode mcp add sandbox --url https://sandbox.example.com/mcp \
-    --header "Authorization=Bearer fsb_..."
+    --header "Authorization=Bearer fsb_..." --header "X-Project=demo"
 ```
 
 Or in `~/.config/opencode/opencode.json`:
@@ -45,7 +49,7 @@ Or in `~/.config/opencode/opencode.json`:
       "type": "remote",
       "url": "https://sandbox.example.com/mcp",
       "oauth": false,
-      "headers": {"Authorization": "Bearer fsb_..."}
+      "headers": {"Authorization": "Bearer fsb_...", "X-Project": "demo"}
     }
   }
 }
@@ -54,7 +58,7 @@ Or in `~/.config/opencode/opencode.json`:
 **Trae CLI**
 
 ```sh
-trae-cli mcp add-json sandbox '{"type":"http","url":"https://sandbox.example.com/mcp","headers":{"Authorization":"Bearer fsb_..."}}'
+trae-cli mcp add-json sandbox '{"type":"http","url":"https://sandbox.example.com/mcp","headers":{"Authorization":"Bearer fsb_...","X-Project":"demo"}}'
 ```
 
 ### Platform tokens
@@ -105,7 +109,8 @@ install the server in an agent that should edit a local project.
 
 Paths have at most 128 levels and names at most 255 bytes.
 
-All paths are rooted at your own tree; `execute` sees the same tree as `/`. `..` and symbolic
+All paths are rooted at your own tree in the project; `execute` sees the same tree as `/`. Your HOME
+is the same in all your projects. `..` and symbolic
 links are rejected by the file tools. `/shared`, shared skills and shared HOME entries are
 read-only; administrators change them with the [HTTP folder API](API.md#folders), not with tools.
 System directories are visible inside `execute` only.
@@ -114,7 +119,7 @@ System directories are visible inside `execute` only.
 
 | Tool | Arguments (default) | Result |
 |---|---|---|
-| `ls` | `path` | JSON array of `{path, type, size, modified_at, read_only}`. Directory paths end with `/`. |
+| `ls` | `path` | JSON array of `{path, type, size, modified_at, read_only}`. Directory paths end with `/`. At most 5000 entries, with a note when cut. |
 | `read_file` | `file_path`, `offset` (0), `limit` (1000) | Lines with line numbers. Binary and empty files return a short notice. Lines over 2000 characters and output over 100,000 characters are truncated, with a note. |
 | `write_file` | `file_path`, `content` | Creates or overwrites; creates missing parent directories. At most `limits.read_mb`. |
 | `edit_file` | `file_path`, `old_string`, `new_string`, `replace_all` (false) | Exact replacement. `old_string` must be unique unless `replace_all`. |

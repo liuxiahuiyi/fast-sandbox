@@ -6,11 +6,12 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from scripts import dev_local
 from scripts.dev_local import local_token
 
-from fast_sandbox.app import token_service
+from fast_sandbox.app import create_application, token_service
 from fast_sandbox.core.errors import InvalidArgument
-from fast_sandbox.core.identity import SCOPE_READ
+from fast_sandbox.core.identity import ALL_SCOPES, SCOPE_READ, Principal
 from tests.conftest import make_config
 
 
@@ -45,5 +46,28 @@ def test_turning_never_expiring_tokens_off_keeps_existing_ones(tmp_path: Path) -
                 await off.create("alice", "new", frozenset({SCOPE_READ}), None)
         finally:
             await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_the_sample_project_is_created_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dev_local, "BASE", tmp_path / "base")
+    monkeypatch.setattr(dev_local, "OVERRIDES", tmp_path / "absent.toml")
+    application = create_application(dev_local.prepare())
+    projects = application.services.projects
+
+    async def run() -> None:
+        await dev_local.sample_project(projects)
+        await dev_local.sample_project(projects)  # a restart
+        alice = Principal("alice", "alice", ALL_SCOPES, "ui")
+        (made,) = await projects.list(alice)
+        assert (made.project.name, made.role) == ("demo", "admin")
+        inside = await projects.enter(alice, "demo")
+        files = application.services.files
+        assert (await files.read(inside, "/shared/guide.txt")).total_lines == 1
+        assert [i.entry.name for i in await files.ls(inside, "/skills")] == ["hello"]
+        await application.close()
 
     asyncio.run(run())

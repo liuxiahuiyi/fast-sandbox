@@ -298,6 +298,13 @@ class LocalTree:
             with _translate():
                 os.rename(parts[-1], name, src_dir_fd=fd, dst_dir_fd=fd)
 
+    def move(self, parts: Parts, to: Parts) -> None:
+        with self._dir(parts[:-1]) as source, self._dir(to[:-1]) as target:
+            if _lstat(target, to[-1]) is not None:
+                raise AlreadyExists
+            with _translate():
+                os.rename(parts[-1], to[-1], src_dir_fd=source, dst_dir_fd=target)
+
     def remove(self, parts: Parts, *, recursive: bool) -> None:
         if not parts:
             raise InvalidArgument("cannot remove the root")
@@ -382,10 +389,18 @@ class LocalTree:
         return info is not None and bool(info.st_mode & stat.S_IXUSR)
 
     def disk_usage(self, parts: Parts = ()) -> int:
-        sizes = [0]
+        return self.usage(parts)[0]
+
+    def usage(self, parts: Parts = ()) -> tuple[int, int]:
+        """Bytes in files, and the number of files, folders and links."""
+        total = [0, 0]
 
         def count(fd: int, name: str, info: os.stat_result) -> None:
-            sizes[0] += info.st_size
+            total[0] += info.st_size
+            total[1] += 1
+
+        def folder(fd: int, name: str) -> None:
+            total[1] += 1
 
         def unreadable() -> None:  # counting it as empty would let the quota be exceeded
             raise QuotaExceeded(
@@ -394,8 +409,8 @@ class LocalTree:
             )
 
         with self._dir(parts) as fd, _translate():
-            _visit(fd, count, lambda fd, name: None, on_denied=unreadable)
-        return sizes[0]
+            _visit(fd, count, folder, on_denied=unreadable)
+        return total[0], total[1]
 
     def signature(self, parts: Parts) -> int:
         seen: list[tuple[object, ...]] = []

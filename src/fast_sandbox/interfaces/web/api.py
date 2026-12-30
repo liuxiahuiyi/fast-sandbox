@@ -35,6 +35,7 @@ from fast_sandbox.interfaces.http import error_response
 from fast_sandbox.ports.identity import RedirectIdentityProvider
 from fast_sandbox.services.audit import audited
 from fast_sandbox.services.authentication import NEVER
+from fast_sandbox.services.projects import Membership
 
 SESSION_COOKIE = "fs_session"
 MAX_JSON_BYTES = 64 * 1024  # paths, names and scopes
@@ -84,31 +85,41 @@ class WebApi:
         self.callback = f"{services.public_url}/home/callback"
 
     def routes(self) -> list[Route]:
-        get: dict[str, Handler] = {
-            "/api/v1/me": self.me,
-            "/api/v1/list": self.list_directory,
-            "/api/v1/stat": self.stat,
-            "/api/v1/read": self.read,
-            "/api/v1/raw": self.raw,
-            "/api/v1/download": self.download,
-            "/api/v1/tokens": self.list_tokens,
-        }
-        post: dict[str, Handler] = {
-            "/api/v1/upload": self.upload,
-            "/api/v1/dirs": self.make_directory,
-            "/api/v1/tree": self.upload_tree,
-            "/api/v1/tokens": self.create_token,
-            "/api/v1/tokens/{token_id}/revoke": self.revoke_token,
-            "/api/v1/logout": self.logout,
-        }
-        routes = [Route(path, self._wrap(h), methods=["GET"]) for path, h in get.items()]
-        routes += [Route(path, self._wrap(h), methods=["POST"]) for path, h in post.items()]
-        routes.append(Route("/api/v1/tree", self._wrap(self.delete_tree), methods=["DELETE"]))
-        routes.append(Route("/api/v1/content", self._wrap(self.load_content), methods=["GET"]))
-        routes.append(Route("/api/v1/content", self._wrap(self.save_content), methods=["PUT"]))
-        routes.append(Route("/home/login", self._wrap(self.login), methods=["GET"]))
-        routes.append(Route("/home/callback", self._wrap(self.login_callback), methods=["GET"]))
-        return routes
+        project = "/api/v1/projects/{project}"
+        table: list[tuple[str, str, Handler]] = [
+            ("GET", "/api/v1/me", self.me),
+            ("GET", "/api/v1/tokens", self.list_tokens),
+            ("POST", "/api/v1/tokens", self.create_token),
+            ("POST", "/api/v1/tokens/{token_id}/revoke", self.revoke_token),
+            ("POST", "/api/v1/logout", self.logout),
+            ("GET", "/api/v1/projects", self.list_projects),
+            ("POST", "/api/v1/projects", self.create_project),
+            ("GET", project, self.get_project),
+            ("PATCH", project, self.update_project),
+            ("DELETE", project, self.delete_project),
+            ("POST", f"{project}/join", self.join_project),
+            ("GET", f"{project}/members", self.list_members),
+            ("PUT", f"{project}/members/{{username}}", self.set_member),
+            ("DELETE", f"{project}/members/{{username}}", self.remove_member),
+            ("GET", f"{project}/list", self.list_directory),
+            ("GET", f"{project}/stat", self.stat),
+            ("GET", f"{project}/read", self.read),
+            ("GET", f"{project}/raw", self.raw),
+            ("GET", f"{project}/download", self.download),
+            ("GET", f"{project}/content", self.load_content),
+            ("PUT", f"{project}/content", self.save_content),
+            ("POST", f"{project}/upload", self.upload),
+            ("POST", f"{project}/dirs", self.make_directory),
+            ("POST", f"{project}/tree", self.upload_tree),
+            ("DELETE", f"{project}/tree", self.delete_tree),
+            ("GET", f"{project}/shadowed", self.list_shadowed),
+            ("DELETE", f"{project}/shadowed", self.delete_shadowed),
+            ("GET", "/home/login", self.login),
+            ("GET", "/home/callback", self.login_callback),
+        ]
+        return [
+            Route(path, self._wrap(handler), methods=[method]) for method, path, handler in table
+        ]
 
     def _wrap(self, handler: Handler) -> Handler:
         async def endpoint(request: Request) -> Response:
@@ -154,6 +165,25 @@ class WebApi:
             raise PermissionDenied("missing or wrong CSRF token")
         return who
 
+    # -- the project of a request ----------------------------------------------
+
+    async def _enter(self, request: Request, who: Principal) -> Principal:
+        return await self.services.projects.enter(who, request.path_params["project"])
+
+    async def _member(self, request: Request) -> Principal:
+        return await self._enter(request, await self._reader(request))
+
+    async def _editor(self, request: Request) -> Principal:
+        return await self._enter(request, await self._writer(request))
+
+    async def _session_member(self, request: Request) -> Principal:
+        """For reads that only the browser session may make."""
+        return await self._enter(request, (await self._who(request))[0])
+
+    async def _session_editor(self, request: Request) -> Principal:
+        """For changes that only the browser session may make."""
+        return await self._enter(request, await self._session_writer(request))
+
     def _start_session(self, response: Response, session_id: str) -> None:
         response.set_cookie(
             SESSION_COOKIE,
@@ -185,7 +215,7 @@ class WebApi:
         return {
             "username": who.username,
             "tenant": who.tenant,
-            "admin": who.admin,
+            "system_admin": who.admin,
             "home": self.services.files.home,
             "csrf_token": csrf,
             "upload_max_bytes": self.services.upload_max_bytes,
@@ -235,7 +265,7 @@ class WebApi:
     # -- reading ---------------------------------------------------------------
 
     async def list_directory(self, request: Request) -> Response:
-        who = await self._reader(request)
+        who = await self._member(request)
         path = request.query_params.get("path", "/")
         entries = await self.services.files.ls(who, path)
         problems = (
@@ -254,12 +284,13 @@ class WebApi:
                         "problem": problems.get(item.entry.name),
                     }
                     for item in entries
-                ]
+                ],
+                "truncated": entries.truncated,
             }
         )
 
     async def stat(self, request: Request) -> Response:
-        who = await self._reader(request)
+        who = await self._member(request)
         item = await self.services.files.stat(who, request.query_params.get("path", "/"))
         return JSONResponse(
             {
@@ -272,7 +303,7 @@ class WebApi:
         )
 
     async def read(self, request: Request) -> Response:
-        who = await self._reader(request)
+        who = await self._member(request)
         query = request.query_params
         try:
             offset, limit = int(query.get("offset", 0)), int(query.get("limit", 2000))
@@ -290,7 +321,7 @@ class WebApi:
         )
 
     async def raw(self, request: Request) -> Response:
-        who = await self._reader(request)
+        who = await self._member(request)
         path = request.query_params.get("path", "")
         media_type = _IMAGES.get(path[path.rfind(".") :].lower())
         if media_type is None:
@@ -299,7 +330,7 @@ class WebApi:
         return StreamingResponse(_stream(handle), media_type=media_type)
 
     async def download(self, request: Request) -> Response:
-        who = await self._reader(request)
+        who = await self._member(request)
         path = request.query_params.get("path", "")
         async with audited(self.services.audit, who, "download", {"path": path}) as record:
             handle, entry = await self.services.files.open(who, path)
@@ -312,14 +343,14 @@ class WebApi:
         )
 
     async def load_content(self, request: Request) -> Response:
-        who = await self._reader(request)
+        who = await self._member(request)
         text, version = await self.services.files.load(who, request.query_params.get("path", ""))
         return JSONResponse({"text": text, "version": version})
 
     # -- writing ---------------------------------------------------------------
 
     async def save_content(self, request: Request) -> Response:
-        who = await self._writer(request)
+        who = await self._editor(request)
         who.require(SCOPE_WRITE)  # before anything is read
         limit = self.services.files.write_max_bytes
         length = request.headers.get("content-length", "")
@@ -336,7 +367,7 @@ class WebApi:
         return JSONResponse({"size": written.size, "version": written.sha256})
 
     async def upload(self, request: Request) -> Response:
-        who = await self._writer(request)
+        who = await self._editor(request)
         who.require(SCOPE_WRITE)
         limit = self.services.upload_max_bytes
         length = request.headers.get("content-length", "")
@@ -374,7 +405,7 @@ class WebApi:
         return body
 
     async def make_directory(self, request: Request) -> Response:
-        who = await self._writer(request)
+        who = await self._editor(request)
         body = await self._body(request)
         path = str(body.get("path", ""))
         async with audited(self.services.audit, who, "mkdir", {"path": path}):
@@ -382,7 +413,7 @@ class WebApi:
         return JSONResponse({"path": path}, status_code=201)
 
     async def upload_tree(self, request: Request) -> Response:
-        who = await self._writer(request)
+        who = await self._editor(request)
         who.require(SCOPE_WRITE)
         limit = self.services.tree.max_bytes
         length = request.headers.get("content-length", "")
@@ -411,11 +442,111 @@ class WebApi:
         )
 
     async def delete_tree(self, request: Request) -> Response:
-        who = await self._writer(request)
+        who = await self._editor(request)
         path = request.query_params.get("path", "")
         async with audited(self.services.audit, who, "delete_tree", {"path": path}) as record:
             removed = record["removed"] = await self.services.tree.remove(who, path)
         return JSONResponse({"path": path, "removed": removed})
+
+    # -- shadowed content ------------------------------------------------------
+
+    async def list_shadowed(self, request: Request) -> Response:
+        who = await self._session_member(request)
+        entries = await self.services.execution.shadowed(who)
+        return JSONResponse(
+            {
+                "entries": [
+                    {
+                        "path": item.path,
+                        "type": item.kind,
+                        "size": item.size,
+                        "modified_at": int(item.mtime),
+                    }
+                    for item in entries
+                ]
+            }
+        )
+
+    async def delete_shadowed(self, request: Request) -> Response:
+        who = await self._session_editor(request)
+        path = request.query_params.get("path", "")
+        async with audited(self.services.audit, who, "delete_shadowed", {"path": path}):
+            await self.services.execution.delete_shadowed(who, path)
+        return JSONResponse({})
+
+    # -- projects --------------------------------------------------------------
+
+    @staticmethod
+    def _project(membership: Membership) -> dict[str, Any]:
+        return {
+            "name": membership.project.name,
+            "role": membership.role,
+            "auto_join": membership.project.auto_join,
+        }
+
+    async def list_projects(self, request: Request) -> Response:
+        who = await self._reader(request)
+        found = await self.services.projects.list(who)
+        return JSONResponse({"projects": [self._project(m) for m in found]})
+
+    async def create_project(self, request: Request) -> Response:
+        who = await self._session_writer(request)
+        body = await self._body(request)
+        name, auto_join = body.get("name"), body.get("auto_join", True)
+        if not isinstance(name, str) or not isinstance(auto_join, bool):
+            raise InvalidArgument("send a project name and optionally auto_join true or false")
+        args = {"name": name, "auto_join": auto_join}
+        async with audited(self.services.audit, who, "create_project", args):
+            made = await self.services.projects.create(who, name, auto_join)
+        return JSONResponse(self._project(made), status_code=201)
+
+    async def get_project(self, request: Request) -> Response:
+        who = await self._member(request)
+        return JSONResponse(self._project(await self.services.projects.get(who)))
+
+    async def join_project(self, request: Request) -> Response:
+        who = await self._session_writer(request)
+        joined = await self.services.projects.join(who, request.path_params["project"])
+        return JSONResponse(self._project(joined))
+
+    async def update_project(self, request: Request) -> Response:
+        who = await self._session_editor(request)
+        auto_join = (await self._body(request)).get("auto_join")
+        if not isinstance(auto_join, bool):
+            raise InvalidArgument("auto_join must be true or false")
+        args = {"auto_join": auto_join}
+        async with audited(self.services.audit, who, "update_project", args):
+            await self.services.projects.set_auto_join(who, auto_join)
+        return JSONResponse(self._project(await self.services.projects.get(who)))
+
+    async def delete_project(self, request: Request) -> Response:
+        who = await self._session_editor(request)
+        async with audited(self.services.audit, who, "delete_project", {}):
+            await self.services.projects.delete(who)
+        return JSONResponse({})
+
+    async def list_members(self, request: Request) -> Response:
+        who = await self._session_member(request)
+        members = await self.services.projects.members(who)
+        return JSONResponse(
+            {"members": [{"username": user, "role": role} for user, role in members.items()]}
+        )
+
+    async def set_member(self, request: Request) -> Response:
+        who = await self._session_editor(request)
+        username = request.path_params["username"]
+        role = str((await self._body(request)).get("role", ""))
+        args = {"username": username, "role": role}
+        async with audited(self.services.audit, who, "set_member", args):
+            await self.services.projects.set_member(who, username, role)
+        return JSONResponse(args)
+
+    async def remove_member(self, request: Request) -> Response:
+        who = await self._session_editor(request)
+        args = {"username": request.path_params["username"]}
+        async with audited(self.services.audit, who, "remove_member", args):
+            await self.services.projects.remove_member(who, args["username"])
+        return JSONResponse({})
 
     # -- access tokens ---------------------------------------------------------
 

@@ -54,15 +54,17 @@ class Api:
         params = {"path": path, **({"scope": scope} if scope else {})}
         headers = {**self.auth, "Content-Type": "application/zip"}
         return httpx.post(
-            f"{self.url}/api/v1/tree", params=params, content=content, headers=headers
+            f"{self.url}/api/v1/projects/demo/tree", params=params, content=content, headers=headers
         )
 
     def delete(self, path: str) -> httpx.Response:
-        url = f"{self.url}/api/v1/tree"
+        url = f"{self.url}/api/v1/projects/demo/tree"
         return httpx.delete(url, params={"path": path}, headers=self.auth, timeout=60)
 
     def get(self, endpoint: str, **params: str) -> httpx.Response:
-        return httpx.get(f"{self.url}/api/v1/{endpoint}", params=params, headers=self.auth)
+        prefix = "" if endpoint == "me" else "projects/demo/"
+        url = f"{self.url}/api/v1/{prefix}{endpoint}"
+        return httpx.get(url, params=params, headers=self.auth)
 
     def names(self, path: str) -> list[str]:
         return [e["name"] for e in self.get("list", path=path).json()["entries"]]
@@ -77,7 +79,7 @@ def test_folder_becomes_a_subdirectory_and_is_replaced_as_a_whole(server: Server
     response = api.upload("/work", first)
     assert response.status_code == 201, response.text
     assert response.json() == {"path": "/work/proj", "files": 2, "size": 2}
-    root = server.base / "workspace" / "alice" / "work"
+    root = server.base / "workspace" / "demo" / "tenants" / "alice" / "work"
     assert (root / "proj" / "sub" / "b.txt").read_text() == "2"
     assert os.access(root / "proj" / "a.txt", os.X_OK) and not (root / "proj" / ".git").exists()
     (root / "sibling").write_text("kept")
@@ -122,7 +124,7 @@ def test_unpacked_size_is_counted_not_trusted(server: Server) -> None:
 
 def test_request_checks_and_quota(server: Server) -> None:
     api = Api(server)
-    url = f"{server.url}/api/v1/tree?path=/"
+    url = f"{server.url}/api/v1/projects/demo/tree?path=/"
     wrong = httpx.post(url, content=b"x", headers={**api.auth, "Content-Type": "text/plain"})
     assert wrong.status_code == 400
     assert api.upload("/", b"0" * (1024 * 1024 + 1)).status_code == 413
@@ -172,7 +174,7 @@ def test_skill_rules(server: Server) -> None:
     api = Api(server)
     good = skill("demo", **{"scripts/run.sh": "#!/bin/sh\n", "references/r.md": "r"})
     assert api.upload("/skills", pack(good)).status_code == 201
-    base = server.base / "workspace" / "alice" / "skills" / "demo"
+    base = server.base / "workspace" / "demo" / "tenants" / "alice" / "skills" / "demo"
     assert os.access(base / "scripts" / "run.sh", os.X_OK)
     assert not os.access(base / "references" / "r.md", os.X_OK)
     for bad, code in (
@@ -202,7 +204,7 @@ def test_shared_upload_needs_an_administrator(server: Server, path: str) -> None
 def test_administrator_changes_shared_content_for_everyone(server: Server) -> None:
     admin, user = Api(server, "root"), Api(server)
     home = admin.get("me").json()["home"]
-    assert admin.get("me").json()["admin"] and not user.get("me").json()["admin"]
+    assert admin.get("me").json()["system_admin"] and not user.get("me").json()["system_admin"]
 
     assert admin.upload("/shared", pack({"team/a.md": "hello"}), "shared").status_code == 201
     assert user.get("read", path="/shared/team/a.md").json()["text"] == "hello"
@@ -210,14 +212,14 @@ def test_administrator_changes_shared_content_for_everyone(server: Server) -> No
     good = pack(skill("review", **{"scripts/r.sh": "x"}))
     assert admin.upload("/skills", good, "shared").status_code == 201
     assert "review" in user.names("/skills")
-    assert os.access(server.base / "shared-skills/review/scripts/r.sh", os.X_OK)
+    assert os.access(server.base / "workspace/demo/shared_skills/review/scripts/r.sh", os.X_OK)
 
     folder = pack({".cli/token.json": "{}"})
     assert admin.upload(home, folder, "shared").status_code == 201, "new HOME folder"
     assert admin.upload(home, pack({".netrc": "secret"}), "shared").status_code == 201
     assert user.get("read", path=f"{home}/.cli/token.json").json()["text"] == "{}"
     assert user.get("read", path=f"{home}/.netrc").json()["text"] == "secret"
-    shared_home = server.base / "shared-home"
+    shared_home = server.base / "home" / "shared_home"
     assert stat.S_IMODE((shared_home / ".cli").stat().st_mode) == 0o700
     assert stat.S_IMODE((shared_home / ".netrc").stat().st_mode) == 0o600
     assert stat.S_IMODE((shared_home / ".cli" / "token.json").stat().st_mode) == 0o600
@@ -260,7 +262,7 @@ def test_delete_personal_content_and_required_directories(server: Server) -> Non
 def test_shared_skill_shadows_personal_and_is_removed_first(server: Server) -> None:
     api, admin = Api(server), Api(server, "root")
     admin.upload("/skills", pack(skill("mine")), "shared")
-    own = server.base / "workspace" / "root" / "skills" / "mine"
+    own = server.base / "workspace" / "demo" / "tenants" / "root" / "skills" / "mine"
     api.upload("/skills", pack(skill("other")))
     own.mkdir(parents=True)
     (own / "SKILL.md").write_text(SKILL.format(name="mine"))
@@ -272,16 +274,17 @@ def test_shared_skill_shadows_personal_and_is_removed_first(server: Server) -> N
 def test_bearer_token_on_file_endpoints_only(server: Server) -> None:
     api = Api(server)
     headers = api.auth
-    url = f"{server.url}/api/v1"
+    url = f"{server.url}/api/v1/projects/demo"
+    root = f"{server.url}/api/v1"
     files = {"file": ("a.txt", b"x")}
     assert httpx.post(f"{url}/upload?path=/", files=files, headers=headers).status_code == 201
     assert api.get("download", path="/a.txt").content == b"x"
     made = httpx.post(f"{url}/dirs", json={"path": "/d"}, headers=headers)
     assert made.status_code == 201
     body = {"name": "n", "scopes": [SCOPE_READ]}
-    assert httpx.get(f"{url}/tokens", headers=headers).status_code == 401
-    assert httpx.post(f"{url}/tokens", json=body, headers=headers).status_code == 401
-    assert httpx.post(f"{url}/logout", headers=headers).status_code == 401
+    assert httpx.get(f"{root}/tokens", headers=headers).status_code == 401
+    assert httpx.post(f"{root}/tokens", json=body, headers=headers).status_code == 401
+    assert httpx.post(f"{root}/logout", headers=headers).status_code == 401
     bad = {"Authorization": "Bearer fsb_nope"}
     assert httpx.get(f"{url}/list", headers=bad).status_code == 401
     audit = (server.base / "log" / "audit.jsonl").read_text()
@@ -291,11 +294,16 @@ def test_bearer_token_on_file_endpoints_only(server: Server) -> None:
 def test_browser_session_still_needs_csrf(server: Server) -> None:
     client, headers = session(server, "root")
     content, kind = pack({"a/x": "1"}), {"Content-Type": "application/zip"}
-    assert client.post("/api/v1/tree?path=/", content=content, headers=kind).status_code == 403
-    ok = client.post("/api/v1/tree?path=/", content=content, headers={**headers, **kind})
+    assert (
+        client.post("/api/v1/projects/demo/tree?path=/", content=content, headers=kind).status_code
+        == 403
+    )
+    ok = client.post(
+        "/api/v1/projects/demo/tree?path=/", content=content, headers={**headers, **kind}
+    )
     assert ok.status_code == 201
-    assert client.delete("/api/v1/tree?path=/a").status_code == 403
-    assert client.delete("/api/v1/tree?path=/a", headers=headers).status_code == 200
+    assert client.delete("/api/v1/projects/demo/tree?path=/a").status_code == 403
+    assert client.delete("/api/v1/projects/demo/tree?path=/a", headers=headers).status_code == 200
 
 
 def test_archive_limits_and_names(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -328,7 +336,7 @@ def test_replace_failure_restores_the_old_folder(
     fail_second.done = False  # type: ignore[attr-defined]
     monkeypatch.setattr(LocalTree, "rename", fail_second)
     assert api.upload("/", pack({"a/new": "new"})).status_code == 507
-    root = server.base / "workspace" / "alice"
+    root = server.base / "workspace" / "demo" / "tenants" / "alice"
     assert (root / "a" / "keep").read_text() == "old"
     assert not list(root.glob(".fs-tmp-*"))
 
@@ -337,27 +345,19 @@ def test_service_is_typed(server: Server) -> None:
     assert isinstance(server.application.services.files, FileService)
 
 
-def test_shared_home_that_is_not_configured(tmp_path: Path) -> None:
-    auth: dict[str, object] = {"admins": ["root"]}
-    sandbox: dict[str, object] = {"allow_degraded": ["proc", "network", "limits"]}
-    config = make_config(tmp_path, free_port(), auth=auth, sandbox=sandbox)
-    for server in serve(config, tmp_path):
-        admin = Api(server, "root")
-        home = admin.get("me").json()["home"]
-        response = admin.upload(home, pack({".x/y": ""}), "shared")
-        assert response.status_code == 404, response.text
-
-
 def test_stale_staging_folders_are_removed(tmp_path: Path) -> None:
     from fast_sandbox.app import remove_stale_uploads
 
     config = make_config(tmp_path)
-    assert config.tenancy.shared_root
-    stale = [tmp_path / "workspace/alice/.fs-tmp-a", config.tenancy.shared_root / ".fs-tmp-b"]
+    assert config.tenancy.workspace_root / "demo" / "shared"
+    stale = [
+        tmp_path / "workspace/demo/tenants/alice/.fs-tmp-a",
+        config.tenancy.workspace_root / "demo" / "shared" / ".fs-tmp-b",
+    ]
     for folder in stale:
         (folder / "inner").mkdir(parents=True)
         os.utime(folder, (0, 0))
-    fresh = config.tenancy.shared_root / ".fs-tmp-new"
+    fresh = config.tenancy.workspace_root / "demo" / "shared" / ".fs-tmp-new"
     fresh.mkdir()
     remove_stale_uploads(config)
     assert not any(f.exists() for f in stale) and fresh.exists()
@@ -378,5 +378,5 @@ def test_scripts_are_executable_wherever_they_are_uploaded(
     admin = Api(server, "root")
     assert admin.upload("/skills", pack(skill("s")), "shared").status_code == 201
     assert admin.upload(destination, pack(content), "shared").status_code == 201
-    assert os.access(server.base / "shared-skills" / script, os.X_OK)
+    assert os.access(server.base / "workspace" / "demo" / "shared_skills" / script, os.X_OK)
     assert "s" in Api(server).names("/skills")  # still a valid skill for everyone

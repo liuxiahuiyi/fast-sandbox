@@ -77,7 +77,9 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def catalog_of(tmp_path: Path, *names: str) -> skills.Catalog:
     for name in names:
         write(tmp_path / name / "SKILL.md", SKILL.format(name=name))
-    return skills.Catalog(LocalTree(str(tmp_path)), ())
+    homes = tmp_path.with_name(tmp_path.name + "-homes")
+    homes.mkdir(exist_ok=True)
+    return skills.Catalog(LocalTree(str(tmp_path)), LocalTree(str(homes)))
 
 
 def test_shared_skills_are_validated_once(tmp_path: Path, counted: list[str]) -> None:
@@ -126,10 +128,13 @@ def test_listing_own_skills_looks_at_shared_skills_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     files = build(tmp_path)
-    files.view("alice")
+    files.view("demo", "alice")
     for index in range(10):
         name = f"own{index}"
-        write(tmp_path / f"workspace/alice/skills/{name}/SKILL.md", SKILL.format(name=name))
+        write(
+            tmp_path / f"workspace/demo/tenants/alice/skills/{name}/SKILL.md",
+            SKILL.format(name=name),
+        )
     calls: list[bool] = []
     real = skills.Catalog.shared_skills
 
@@ -163,7 +168,7 @@ def test_concurrent_searches_are_limited(
     guard = threading.Lock()
     real = files.view
 
-    def slow_view(tenant: str) -> Any:
+    def slow_view(project: str, tenant: str) -> Any:
         nonlocal running, peak
         with guard:
             running += 1
@@ -171,7 +176,7 @@ def test_concurrent_searches_are_limited(
         time.sleep(0.05)
         with guard:
             running -= 1
-        return real(tenant)
+        return real(project, tenant)
 
     monkeypatch.setattr(files, "view", slow_view)
 
@@ -225,7 +230,9 @@ def test_execute_rechecks_shared_skills_at_once(tmp_path: Path) -> None:
         harness = Harness(tmp_path)
         await harness.service.execute(ALICE, "true")
         time.sleep(0.02)
-        (tmp_path / "shared-skills" / "pdf-tools" / "SKILL.md").write_text("broken")
+        (tmp_path / "workspace" / "demo" / "shared_skills" / "pdf-tools" / "SKILL.md").write_text(
+            "broken"
+        )
         await harness.service.execute(ALICE, "true")
         first, second = (call[0].skills for call in harness.sandbox.calls)
         assert [name for _, name in first] == ["pdf-tools"] and second == ()
@@ -281,7 +288,7 @@ def test_concurrent_unpacking_is_limited(tmp_path: Path, monkeypatch: pytest.Mon
         return read_zip(source, max_bytes)
 
     monkeypatch.setattr(tree_module, "read_zip", slow_read)
-    service = tree_module.TreeService(build(tmp_path), max_bytes=1000)
+    service = tree_module.TreeService(build(tmp_path), max_bytes=1000, shared_max_bytes=1000)
 
     async def scenario() -> None:
         people = [replace(ALICE, username=f"u{i}", tenant=f"u{i}") for i in range(8)]
@@ -307,7 +314,7 @@ def test_unpacked_temporary_files_are_closed(
         return stores[-1]
 
     monkeypatch.setattr(tempfile, "SpooledTemporaryFile", tracked)
-    service = tree_module.TreeService(build(tmp_path), max_bytes=1000)
+    service = tree_module.TreeService(build(tmp_path), max_bytes=1000, shared_max_bytes=1000)
     with contextlib.suppress(errors.SandboxError):
         asyncio.run(service.upload(ALICE, "personal", "/", io.BytesIO(content)))
     assert stores and all(store.closed for store in stores)
@@ -332,6 +339,10 @@ def test_size_limits_of_the_tools(tmp_path: Path) -> None:
         oversized = httpx.post(
             f"{server.url}/mcp",
             content=b"x" * (3 * one_mb + 1),
-            headers={"Authorization": f"Bearer {credential}", "Content-Type": "application/json"},
+            headers={
+                "Authorization": f"Bearer {credential}",
+                "X-Project": "demo",
+                "Content-Type": "application/json",
+            },
         )
         assert oversized.status_code == 413

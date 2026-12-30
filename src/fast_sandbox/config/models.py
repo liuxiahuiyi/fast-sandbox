@@ -51,7 +51,7 @@ class Auth(_Section):
     platform_actor_claim: str = Field(default="act", min_length=1)
     pat_allow_never: bool = False  # may users create access tokens that never expire
     user_claim: str = "preferred_username"
-    admins: frozenset[str] = frozenset()  # may change shared content
+    admins: frozenset[str] = frozenset()  # system administrators
     disabled: bool = False  # no authentication at all: everyone acts as ``disabled_user``
     disabled_user: str = "dev"
     disabled_allow_remote: bool = False  # also when listening beyond this machine
@@ -80,22 +80,16 @@ class Auth(_Section):
 
 
 class Tenancy(_Section):
-    tenant: str = "dynamic"
-    workspace_root: Path
-    shared_root: Path | None = None
-    shared_skills_root: Path | None = None
+    workspace_root: Path  # projects: tenant roots, shared directory and shared skills
+    tenant_home_root: Path  # the HOME of every user, and the shared HOME
 
     @model_validator(mode="after")
     def _check(self) -> Tenancy:
-        if self.tenant != "dynamic" and not is_tenant_name(self.tenant):
-            raise ValueError('tenant must be "dynamic" or a valid tenant name')
-        roots = [p for p in (self.workspace_root, self.shared_root, self.shared_skills_root) if p]
-        _require_disjoint(roots)
+        _require_disjoint([self.workspace_root, self.tenant_home_root])
         return self
 
 
 class Sandbox(_Section):
-    shared_home: tuple[Path, ...] = ()
     network: Literal["allow", "deny"] = "allow"
     timeout: int = Field(default=60, ge=1, le=600)
     memory: str = Field(default="512M", pattern=r"^\d+[KMG]$")
@@ -117,7 +111,12 @@ class Sandbox(_Section):
 class Limits(_Section):
     read_mb: int = Field(default=10, ge=1)
     upload_mb: int = Field(default=100, ge=1)
-    storage_mb: int = Field(default=1024, ge=1)
+    storage_mb: int = Field(default=1024, ge=1)  # per user and project
+    home_mb: int = Field(default=1024, ge=1)  # per user
+    shared_mb: int = Field(default=1024, ge=1)  # per project: shared directory and skills
+    projects_per_user: int = Field(default=10, ge=1)
+    # Files, folders and links per user and project, and per HOME: empty ones use no bytes.
+    max_files: int = Field(default=200_000, ge=1)
 
 
 class Ui(_Section):
@@ -190,16 +189,11 @@ class Config(_Section):
     @model_validator(mode="after")
     def _private_files_outside_mounts(self) -> Config:
         """The database and audit log must not be reachable from any sandbox."""
-        mounted = [
-            self.tenancy.workspace_root,
-            self.tenancy.shared_root,
-            self.tenancy.shared_skills_root,
-            *self.sandbox.shared_home,
-        ]
+        mounted = [self.tenancy.workspace_root, self.tenancy.tenant_home_root]
         for private in (self.database.path, self.audit.path):
             if not private.is_absolute():
                 raise ValueError(f"{private} must be an absolute path")
-            if any(root and private.resolve().is_relative_to(root.resolve()) for root in mounted):
+            if any(private.resolve().is_relative_to(root.resolve()) for root in mounted):
                 raise ValueError(f"{private} must be outside every mounted directory")
         return self
 

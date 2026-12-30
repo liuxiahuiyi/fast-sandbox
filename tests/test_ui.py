@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Browser, expect
 
-from tests.conftest import free_port, make_config, serve
+from tests.conftest import PROJECT, add_project, free_port, make_config, serve
 from tests.ui_support import Ui, open_page
 
 pytestmark = pytest.mark.browser
@@ -19,9 +19,10 @@ def ui(browser: Browser, tmp_path: Path) -> Iterator[Ui]:
     config = make_config(
         tmp_path, free_port(), auth={"disabled": True}, ui={"enabled": True}, limits={"read_mb": 1}
     )
+    add_project(config, PROJECT, members={"dev": "member"})
     for server in serve(config, tmp_path):
         page = browser.new_page()
-        view = open_page(page, server.url, tmp_path / "workspace" / "dev")
+        view = open_page(page, server.url, tmp_path / "workspace" / "demo" / "tenants" / "dev")
         expect(view.row("tmp")).to_be_visible()
         yield view
         assert view.errors == []
@@ -78,7 +79,8 @@ def test_conflict_keeps_the_edit_unless_overwriting_is_confirmed(ui: Ui) -> None
     ui.area.fill("mine\n")
     path.write_bytes(b"agent\n")
     ui.accept = False
-    ui.save()
+    with ui.page.expect_event("dialog"):  # asked only after reading the current version
+        ui.save()
     expect(ui.area).to_have_value("mine\n")
     assert path.read_bytes() == b"agent\n" and len(ui.dialogs) == 1
     ui.accept = True

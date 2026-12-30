@@ -10,12 +10,13 @@ sandbox itself has not yet been exercised end to end on Linux.
 
 - MCP over Streamable HTTP: `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`,
   `grep`, `execute`. Disable the built-in file tools of your agent framework to use them.
-- One file tree per tenant; `execute` sees it as `/`.
-- Read-only shared directory, shared [Agent Skills](https://agentskills.io) and shared HOME
-  entries for every tenant.
+- Projects: one file tree per user and project; `execute` sees it as `/`. A user's HOME is the
+  same in all projects.
+- Each project has a read-only shared directory and shared
+  [Agent Skills](https://agentskills.io); shared HOME entries are seen by everyone.
 - Access tokens for personal agents, short-lived signed JWTs for agent platforms.
-- Web UI and HTTP API to browse, upload files or folders, download and delete; administrators
-  manage the shared content; users manage access tokens.
+- Web UI and HTTP API to browse, upload files or folders, download and delete; create and join
+  projects; project administrators manage members and shared content; users manage access tokens.
 
 ## Quick start
 
@@ -25,6 +26,7 @@ Requires Linux for `execute` (bubblewrap), and [uv](https://docs.astral.sh/uv/).
 uv sync
 cp deploy/config.example.toml config.toml   # data goes to /tmp/fast-sandbox; change for real use
 uv run fast-sandbox check-env --config config.toml
+uv run fast-sandbox project create --config config.toml demo --user alice
 uv run fast-sandbox token --config config.toml --user alice --scope sandbox:files.read \
     --scope sandbox:files.write --scope sandbox:execute
 uv run fast-sandbox serve --config config.toml
@@ -32,11 +34,11 @@ uv run fast-sandbox serve --config config.toml
 
 ```sh
 claude mcp add --transport http sandbox http://127.0.0.1:8443/mcp \
-    --header "Authorization: Bearer fsb_..."
+    --header "Authorization: Bearer fsb_..." --header "X-Project: demo"
 ```
 
 Setup for Codex, OpenCode and Trae CLI is in
-[MCP interface](docs/MCP.md#client-setup); the web UI shows it with your token filled in.
+[MCP interface](docs/MCP.md#client-setup); the web UI shows it with your token and project filled in.
 
 ## Documentation
 

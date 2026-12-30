@@ -14,7 +14,6 @@ classifiers = [
 requires-python = ">=3.12"
 dependencies = [
     "aiosqlite>=0.22.1",
-    "alembic>=1.20.1",
     "httpx>=0.29.0",
     "mcp>=2.4.1",
     "pydantic>=2.14.4",
@@ -62,6 +61,17 @@ select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
 python_version = "3.12"
 strict = true
 files = ["src", "tests"]
+
+[tool.coverage.run]
+source = ["fast_sandbox"]
+branch = true
+
+[tool.coverage.report]
+# Line and branch coverage together must stay above 95 percent.
+fail_under = 95.5
+precision = 1
+show_missing = true
+skip_covered = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

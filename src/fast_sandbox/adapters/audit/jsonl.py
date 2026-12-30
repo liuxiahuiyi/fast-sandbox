@@ -75,6 +75,9 @@ class JsonlAudit:
             ensure_ascii=False,
             default=str,
         )
+        # A lone surrogate cannot be written as UTF-8 and would lose the whole record; escaped,
+        # it is still valid JSON.
+        line = line.encode("utf-8", "backslashreplace").decode("utf-8")
         self._handler.handle(logging.makeLogRecord({"msg": line, "levelno": logging.INFO}))
 
     def close(self) -> None:

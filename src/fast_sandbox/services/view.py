@@ -10,7 +10,7 @@ from fast_sandbox.core.access import SHARED, SKILLS, PathRules, Source, Target
 from fast_sandbox.core.errors import NotDirectory, NotFound, PathEscape, ReadOnly
 from fast_sandbox.core.paths import MAX_DEPTH, RESERVED_NAMES, TEMP_PREFIX
 from fast_sandbox.ports.files import Entry, FileTree, Parts
-from fast_sandbox.services.skills import Catalog
+from fast_sandbox.services.tenancy import Directories
 
 
 @dataclass(frozen=True)
@@ -20,41 +20,37 @@ class Location:
 
 
 class TenantView:
-    def __init__(
-        self,
-        own: FileTree,
-        shared: FileTree | None,
-        catalog: Catalog,
-        home: Parts,
-    ) -> None:
-        self.own = own
-        self.shared = shared
+    def __init__(self, directories: Directories, home: Parts) -> None:
+        self.own = directories.own
+        self.home_tree = directories.home
+        self.shared = directories.shared
+        self.catalog = directories.catalog
         self.home = home
-        self.catalog = catalog
-        self._shared_skills = catalog.shared_skills()
-        self._shared_home = catalog.shared_home()
+        self._shared_skills = self.catalog.shared_skills()
+        self._shared_home = self.catalog.shared_home()
         self.rules = PathRules(
             home=home,
             shared_skills=self._shared_skills,
-            shared_home={name: entry.source for name, entry in self._shared_home.items()},
-            has_shared=shared is not None,
+            shared_home=set(self._shared_home),
         )
 
     @property
     def shared_skill_names(self) -> set[str]:
         return self._shared_skills
 
+    @property
+    def shared_home_names(self) -> set[str]:
+        return set(self._shared_home)
+
     def location(self, target: Target) -> Location:
         """The tree that holds a target the rules have approved."""
         tree = {
             Source.OWN: self.own,
+            Source.HOME: self.home_tree,
             Source.SHARED: self.shared,
             Source.SHARED_SKILL: self.catalog.skills_tree,
-        }.get(target.source)
-        if target.source is Source.SHARED_HOME and target.home_index < len(self.catalog.home_trees):
-            tree = self.catalog.home_trees[target.home_index]
-        if tree is None:
-            raise NotFound
+            Source.SHARED_HOME: self.catalog.home_tree,
+        }[target.source]
         return Location(tree, target.parts)
 
     def locate(self, parts: Parts) -> Location:
@@ -83,10 +79,7 @@ class TenantView:
         if not parts:
             for name in RESERVED_NAMES:
                 entries.pop(name, None)
-            entries.pop(SHARED, None)
-            if self.shared is not None:
-                mtime = self.shared.stat(()).mtime
-                entries[SHARED] = Entry(SHARED, "dir", 0, mtime)
+            entries[SHARED] = Entry(SHARED, "dir", 0, self.shared.stat(()).mtime)
         elif parts == (SKILLS,):
             for name in self._shared_skills:
                 entries[name] = self.stat((SKILLS, name))

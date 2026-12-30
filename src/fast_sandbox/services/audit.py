@@ -20,6 +20,7 @@ async def audited(
     record: dict[str, Any] = {
         "sub": who.username,
         "tenant": who.tenant,
+        "project": who.project or None,
         "channel": who.channel,
         "actor": who.actor,
         "tool": tool,

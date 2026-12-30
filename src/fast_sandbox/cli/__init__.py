@@ -1,4 +1,4 @@
-"""Command line: ``serve``, ``check-env``, ``token`` and ``skills``."""
+"""Command line: ``serve``, ``check-env``, ``token``, ``project`` and ``skills``."""
 
 from __future__ import annotations
 
@@ -14,8 +14,10 @@ import uvicorn
 from fast_sandbox.app import (
     CapabilityError,
     create_application,
+    create_project,
     service_home,
     skill_report,
+    skill_roots,
     token_service,
 )
 from fast_sandbox.config import Config, ConfigError, load_config
@@ -45,7 +47,7 @@ def _token(config: Config, args: argparse.Namespace) -> int:
     async def create() -> None:
         service, engine = token_service(config)
         try:
-            tenant_for(args.user, config.tenancy.tenant)
+            tenant_for(args.user)
             secret, token = await service.create(
                 args.user, args.name, frozenset(args.scope or (SCOPE_READ, SCOPE_WRITE)), args.days
             )
@@ -58,22 +60,30 @@ def _token(config: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def _project(config: Config, args: argparse.Namespace) -> int:
+    create_project(config, args.user, args.name, auto_join=not args.no_auto_join)
+    print(f"created project {args.name}; {args.user} is its administrator")
+    return 0
+
+
 def _skills(config: Config, args: argparse.Namespace) -> int:
-    root = config.tenancy.shared_skills_root
-    if root is None:
-        print("tenancy.shared_skills_root is not configured")
+    roots = skill_roots(config, args.project)
+    if args.project is not None and not roots:
+        print(f"no such project: {args.project}")
         return 1
-    if args.action == "fix":
-        for script in root.glob("*/scripts/**/*"):
-            if script.is_file() and not script.is_symlink():
-                mode = stat.S_IMODE(script.stat().st_mode)
-                if mode | 0o111 != mode:
-                    script.chmod(mode | 0o111)
-                    print(f"made executable: {script}")
-    problems = skill_report(root)
-    for name, problem in problems.items():
-        print(f"{name}: {problem or 'ok'}")
-    return 1 if any(problems.values()) else 0
+    failed = False
+    for project, root in roots.items():
+        if args.action == "fix":
+            for script in root.glob("*/scripts/**/*"):
+                if script.is_file() and not script.is_symlink():
+                    mode = stat.S_IMODE(script.stat().st_mode)
+                    if mode | 0o111 != mode:
+                        script.chmod(mode | 0o111)
+                        print(f"made executable: {script}")
+        for name, problem in skill_report(root).items():
+            print(f"{project}/{name}: {problem or 'ok'}")
+            failed = failed or problem is not None
+    return 1 if failed else 0
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -88,8 +98,14 @@ def _parser() -> argparse.ArgumentParser:
     token.add_argument("--name", default="cli")
     token.add_argument("--days", type=int, default=90)
     token.add_argument("--scope", action="append", help="repeatable; default: read and write")
+    project = commands.add_parser("project", parents=[common], help="create a project locally")
+    project.add_argument("action", choices=("create",))
+    project.add_argument("name")
+    project.add_argument("--user", required=True, help="becomes its administrator")
+    project.add_argument("--no-auto-join", action="store_true", help="only invited members")
     skills = commands.add_parser("skills", parents=[common], help="check shared skills")
     skills.add_argument("action", choices=("check", "fix"))
+    skills.add_argument("--project", help="default: every project")
     return parser
 
 
@@ -106,6 +122,8 @@ def main(argv: list[str] | None = None) -> None:
             code = _check_env(config)
         elif args.command == "token":
             code = _token(config, args)
+        elif args.command == "project":
+            code = _project(config, args)
         else:
             code = _skills(config, args)
     except (ConfigError, CapabilityError, SandboxError) as error:

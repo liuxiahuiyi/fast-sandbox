@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import sqlite3
@@ -16,7 +17,16 @@ from playwright.sync_api import Browser, BrowserContext, Page, expect
 
 from fast_sandbox.adapters.storage.sql import SqlSessions, create_database
 from fast_sandbox.services.authentication import SessionService
-from tests.conftest import SKILL, Server, free_port, make_config, serve, write
+from tests.conftest import (
+    PROJECT,
+    SKILL,
+    Server,
+    add_project,
+    free_port,
+    make_config,
+    serve,
+    write,
+)
 from tests.ui_support import Ui, open_page
 
 pytestmark = pytest.mark.browser
@@ -32,10 +42,13 @@ def start(browser: Browser, tmp_path: Path) -> Iterator[Start]:
         sections.setdefault("auth", {"disabled": True, "admins": ["dev"] if admin else []})
         sections.setdefault("ui", {"enabled": True})
         config = make_config(tmp_path, free_port(), **sections)
+        add_project(config, PROJECT, members={"dev": "member"})
         generator = cast(Generator[Server], serve(config, tmp_path))
         server = next(generator)
         context = browser.new_context(accept_downloads=True)
-        view = open_page(context.new_page(), server.url, tmp_path / "workspace" / "dev")
+        view = open_page(
+            context.new_page(), server.url, tmp_path / "workspace" / "demo" / "tenants" / "dev"
+        )
         running.append((generator, context, view))
         return view, server
 
@@ -82,6 +95,10 @@ def test_listing_navigation_and_tree(start: Start) -> None:
         expect(ui.row(hidden)).to_have_count(0)
     write(ui.root / "a" / "b" / "deep.txt", "x" * 2048)
     ui.page.locator("#refresh").click()
+    # Until the new listing arrives, a row "containing a" would be some other folder.
+    expect(
+        ui.page.locator("#entries").get_by_role("button", name="📁 a", exact=True)
+    ).to_be_visible()
     enter(ui, "a", "b")
     expect(ui.row("deep.txt")).to_contain_text("2.0 KB")
     ui.page.locator("#breadcrumb button", has_text="a").click()
@@ -174,7 +191,9 @@ def test_new_folder(start: Start) -> None:
     with ui.page.expect_event("dialog"):
         ui.page.locator("#new-folder").click()
     ui.page.wait_for_timeout(300)
-    assert not [url for url in sent if "/api/v1/dirs" in url]  # cancelling creates nothing
+    assert not [
+        url for url in sent if "/api/v1/projects/demo/dirs" in url
+    ]  # cancelling creates nothing
     assert not (ui.root / "null").exists()
     ui.accept, ui.typed = True, "made"
     ui.page.locator("#new-folder").click()
@@ -270,7 +289,7 @@ def test_delete_asks_and_protects_required_folders(start: Start) -> None:
 
 def test_ordinary_users_cannot_change_shared_content(start: Start) -> None:
     ui = ready(start()[0])
-    expect(ui.page.locator("#user")).not_to_contain_text("管理员")
+    expect(ui.page.locator("#user")).not_to_contain_text("系统管理员")
     enter(ui, "shared")
     for control in ("#upload", "#upload-folder", "#new-folder", "#shared-option"):
         expect(ui.page.locator(control)).to_be_hidden()
@@ -284,7 +303,7 @@ def test_ordinary_users_cannot_change_shared_content(start: Start) -> None:
 def test_administrator_uploads_and_deletes_shared_content(start: Start, tmp_path: Path) -> None:
     ui, server = start(admin=True)
     ready(ui)
-    expect(ui.page.locator("#user")).to_contain_text("管理员")
+    expect(ui.page.locator("#user")).to_contain_text("系统管理员")
     box = ui.page.locator("#upload-shared")
     expect(ui.page.locator("#shared-option")).to_be_hidden()  # the root is not shared
 
@@ -294,20 +313,20 @@ def test_administrator_uploads_and_deletes_shared_content(start: Start, tmp_path
     expect(ui.page.locator("#upload")).to_be_hidden()  # single files stay read-only
     pick(ui, tmp_path, {"team/a.md": b"hi"}, "folder-input")
     expect(ui.row("team")).to_be_visible()
-    assert (server.base / "shared" / "team" / "a.md").read_bytes() == b"hi"
-    assert "共享目录" in ui.dialogs[-1]
+    assert (server.base / "workspace" / "demo" / "shared" / "team" / "a.md").read_bytes() == b"hi"
+    assert "项目共享内容" in ui.dialogs[-1]
 
     enter(ui, "skills")
     expect(box).not_to_be_checked()  # personal unless asked
     box.check()
     pick(ui, tmp_path, {"review/SKILL.md": SKILL.format(name="review").encode()}, "folder-input")
     expect(ui.row("review")).to_contain_text("只读")
-    assert (server.base / "shared-skills" / "review" / "SKILL.md").exists()
+    assert (server.base / "workspace" / "demo" / "shared_skills" / "review" / "SKILL.md").exists()
 
     delete_button(ui, "review").click()
     expect(ui.row("review")).to_have_count(0)
-    assert "所有用户" in ui.dialogs[-1]
-    assert not (server.base / "shared-skills" / "review").exists()
+    assert "项目成员" in ui.dialogs[-1]
+    assert not (server.base / "workspace" / "demo" / "shared_skills" / "review").exists()
 
 
 # -- access tokens --------------------------------------------------------------
@@ -315,8 +334,8 @@ def test_administrator_uploads_and_deletes_shared_content(start: Start, tmp_path
 
 def check_client_setups(page: Page, url: str, secret: str) -> None:
     """Every tool gets the address and the token in its own format."""
-    bearer = {"Authorization": f"Bearer {secret}"}
-    header = f'--header "Authorization: Bearer {secret}"'
+    bearer = {"Authorization": f"Bearer {secret}", "X-Project": "demo"}
+    header = f'--header "Authorization: Bearer {secret}" --header "X-Project: demo"'
     shown = page.locator("#token-command")
 
     def choose(name: str) -> str:
@@ -328,7 +347,8 @@ def check_client_setups(page: Page, url: str, secret: str) -> None:
 
     expect(shown).to_have_text(f"claude mcp add --transport http sandbox {url} {header}")
     assert choose("OpenCode") == (
-        f'opencode mcp add sandbox --url {url} --header "Authorization=Bearer {secret}"'
+        f'opencode mcp add sandbox --url {url} --header "Authorization=Bearer {secret}" '
+        '--header "X-Project=demo"'
     )
     assert tomllib.loads(choose("Codex")) == {
         "mcp_servers": {"sandbox": {"url": url, "http_headers": bearer}}
@@ -382,7 +402,7 @@ def test_expired_token_and_refused_creation(start: Start) -> None:
     page.fill('#token-form input[name="name"]', "old")
     page.locator("#token-form button").click()
     expect(page.locator("#token-list tr")).to_have_count(1)
-    with sqlite3.connect(server.base / "db" / "fs.db") as db:
+    with contextlib.closing(sqlite3.connect(server.base / "db" / "fs.db")) as db, db:
         db.execute("update access_tokens set expires_at = 1")
     page.locator('[data-view="files"]').click()
     page.locator('[data-view="tokens"]').click()
@@ -408,7 +428,7 @@ def sign_in(ui: Ui, server: Server) -> None:
     async def create() -> str:
         engine = create_database(server.base / "db" / "fs.db")
         try:
-            return await SessionService(SqlSessions(engine), "dynamic").create("dev")
+            return await SessionService(SqlSessions(engine)).create("dev")
         finally:
             await engine.dispose()
 
@@ -488,7 +508,7 @@ def test_a_slow_folder_does_not_replace_a_newer_one(start: Start) -> None:
     write(ui.root / "slow" / "s.txt", "s")
     write(ui.root / "fast" / "f.txt", "f")
     ui.page.locator("#refresh").click()
-    held = hold(ui, r"api/v1/list\?path=%2Fslow$")
+    held = hold(ui, r"api/v1/projects/demo/list\?path=%2Fslow$")
     ui.row("slow").locator("td button").first.click()
     ui.row("fast").locator("td button").first.click()
     expect(ui.row("f.txt")).to_be_visible()
@@ -502,7 +522,7 @@ def test_a_slow_preview_does_not_mix_into_a_newer_one(start: Start) -> None:
     ui = ready(start()[0])
     ui.file("slow.txt", b"SLOW")
     ui.file("fast.txt", b"FAST")
-    held = hold(ui, r"api/v1/read\?path=%2Fslow")
+    held = hold(ui, r"api/v1/projects/demo/read\?path=%2Fslow")
     ui.row("slow.txt").locator("td button").first.click()
     ui.open("fast.txt")
     body = ui.page.locator("#preview-body")
@@ -517,7 +537,7 @@ def test_a_slow_editor_is_not_opened_over_another_file(start: Start) -> None:
     ui.file("slow.txt", b"SLOW")
     ui.file("fast.txt", b"FAST")
     ui.open("slow.txt")
-    held = hold(ui, r"api/v1/content\?path=%2Fslow")
+    held = hold(ui, r"api/v1/projects/demo/content\?path=%2Fslow")
     ui.page.locator("#preview-edit").click()
     ui.open("fast.txt")
     release(ui, held)

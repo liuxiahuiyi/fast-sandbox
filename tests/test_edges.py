@@ -81,7 +81,7 @@ def test_sizes_at_the_limit_and_leftovers(files: FileService, tmp_path: Path) ->
     with pytest.raises(errors.TooLarge):
         run(files.write(ALICE, "/f.txt", [b"y" * 60_000, b"y" * 60_000]))
     assert run(files.read(ALICE, "/f.txt")).text == "a\nb"  # the old content survives
-    assert not list((tmp_path / "workspace" / "alice").glob(".fs-tmp-*"))
+    assert not list((tmp_path / "workspace" / "demo" / "tenants" / "alice").glob(".fs-tmp-*"))
 
 
 def test_empty_binary_and_unicode_files(files: FileService) -> None:
@@ -320,25 +320,25 @@ def test_mcp_edges(server: Server) -> None:
 @pytest.mark.parametrize(
     ("method", "path", "kwargs", "status"),
     [
-        ("GET", "/api/v1/read?path=/f&offset=x", {}, 400),
-        ("GET", "/api/v1/read?path=/missing", {}, 404),
-        ("GET", "/api/v1/download?path=/", {}, 400),
-        ("GET", "/api/v1/download?path=/../etc/passwd", {}, 400),
-        ("GET", "/api/v1/raw?path=/missing.png", {}, 404),
-        ("GET", "/api/v1/stat?path=/usr", {}, 404),
-        ("GET", "/api/v1/list?path=%00", {}, 400),
-        ("POST", "/api/v1/dirs", {"content": b"not json"}, 400),
-        ("POST", "/api/v1/dirs", {"json": [1]}, 400),
-        ("POST", "/api/v1/dirs", {"json": {}}, 409),
-        ("POST", "/api/v1/upload?path=/", {"json": {}}, 400),
-        ("POST", "/api/v1/upload?path=/", {"files": {"file": ("..", b"x")}}, 400),
-        ("DELETE", "/api/v1/tree?path=/", {}, 403),
+        ("GET", "/api/v1/projects/demo/read?path=/f&offset=x", {}, 400),
+        ("GET", "/api/v1/projects/demo/read?path=/missing", {}, 404),
+        ("GET", "/api/v1/projects/demo/download?path=/", {}, 400),
+        ("GET", "/api/v1/projects/demo/download?path=/../etc/passwd", {}, 400),
+        ("GET", "/api/v1/projects/demo/raw?path=/missing.png", {}, 404),
+        ("GET", "/api/v1/projects/demo/stat?path=/usr", {}, 404),
+        ("GET", "/api/v1/projects/demo/list?path=%00", {}, 400),
+        ("POST", "/api/v1/projects/demo/dirs", {"content": b"not json"}, 400),
+        ("POST", "/api/v1/projects/demo/dirs", {"json": [1]}, 400),
+        ("POST", "/api/v1/projects/demo/dirs", {"json": {}}, 409),
+        ("POST", "/api/v1/projects/demo/upload?path=/", {"json": {}}, 400),
+        ("POST", "/api/v1/projects/demo/upload?path=/", {"files": {"file": ("..", b"x")}}, 400),
+        ("DELETE", "/api/v1/projects/demo/tree?path=/", {}, 403),
         ("POST", "/api/v1/tokens", {"json": {"name": "n", "scopes": "all"}}, 400),
         ("POST", "/api/v1/tokens", {"json": {"name": "", "scopes": ["sandbox:files.read"]}}, 400),
         ("POST", "/api/v1/tokens", {"json": {"name": "n", "scopes": []}}, 400),
         ("POST", "/api/v1/tokens", {"json": {"name": "n", "scopes": ["root"]}}, 400),
         ("POST", "/api/v1/tokens/unknown/revoke", {}, 404),
-        ("PUT", "/api/v1/upload?path=/", {}, 405),
+        ("PUT", "/api/v1/projects/demo/upload?path=/", {}, 405),
         ("GET", "/nowhere", {}, 404),
     ],
 )
@@ -354,14 +354,14 @@ def test_logout_and_expired_session(server: Server) -> None:
     client, headers = session(server)
     assert client.post("/api/v1/logout", headers=headers).status_code == 200
     client.cookies.set("fs_session", headers["X-CSRF-Token"])
-    assert client.get("/api/v1/list").status_code == 401
+    assert client.get("/api/v1/projects/demo/list").status_code == 401
 
     async def expired() -> None:
         from fast_sandbox.adapters.storage.sql import SqlSessions, create_database
         from fast_sandbox.services.authentication import SessionService
 
         engine = create_database(server.base / "db" / "fs.db")
-        sessions = SessionService(SqlSessions(engine), "dynamic", ttl_seconds=-1)
+        sessions = SessionService(SqlSessions(engine), ttl_seconds=-1)
         with pytest.raises(errors.Unauthenticated):
             await sessions.resolve(await sessions.create("alice"))
         await engine.dispose()
@@ -385,6 +385,7 @@ def test_lone_surrogates_are_refused(server: Server, tool: str, arguments: dict[
         content=json.dumps(body),  # ASCII with \\ud800 escapes
         headers={
             "Authorization": f"Bearer {token(server)}",
+            "X-Project": "demo",
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         },

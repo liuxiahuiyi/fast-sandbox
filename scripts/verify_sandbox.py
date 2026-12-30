@@ -103,16 +103,18 @@ def home_path() -> str:
 class Layout:
     def __init__(self, base: Path, tenant: str, home: str) -> None:
         self.home = home
-        self.tenant = base / "workspace" / tenant
-        self.shared = base / "shared"
-        self.skills = base / "shared-skills"
-        self.shared_home = base / "shared-home"
+        project = base / "workspace" / "demo"
+        self.tenant = project / "tenants" / tenant
+        self.shared = project / "shared"
+        self.skills = project / "shared_skills"
+        self.tenant_home = base / "home" / "tenants" / tenant
+        self.shared_home = base / "home" / "shared_home"
         rel = home.lstrip("/")
         self.resolv = base / "resolv.conf"
         self.resolv.write_text(f"nameserver {DNS_FORWARD}\n")
         for name in (*RESERVED, "tmp", "skills", rel):
             (self.tenant / name).mkdir(parents=True, exist_ok=True)
-        self.tenant_home = self.tenant / rel
+        self.tenant_home.mkdir(parents=True, exist_ok=True)
 
         (self.shared / "docs").mkdir(parents=True, exist_ok=True)
         script = self.skills / "pdf-tools" / "scripts" / "run.sh"
@@ -125,6 +127,7 @@ class Layout:
 
         # Mount point placeholders are created by the host before every execute.
         (self.tenant / "skills" / "pdf-tools").mkdir(exist_ok=True)
+        (self.tenant / "skills" / "pdf-tools" / "personal").write_text("covered by the mount")
         (self.tenant_home / ".mytool").mkdir(exist_ok=True)
         (self.tenant_home / ".npmrc").touch()
 
@@ -153,7 +156,14 @@ class Layout:
         args += ["--dev", "/dev", *PROC_ARGS]
         args += ["--ro-bind", str(self.tenant / "skills"), "/skills"]
         args += ["--ro-bind", str(self.skills / "pdf-tools"), "/skills/pdf-tools"]
-        args += ["--ro-bind", str(self.shared), "/shared", "--dir", self.home]
+        args += [
+            "--ro-bind",
+            str(self.shared),
+            "/shared",
+            "--bind",
+            str(self.tenant_home),
+            self.home,
+        ]
         for entry in (".mytool", ".npmrc"):
             args += ["--ro-bind", str(self.shared_home / entry), f"{self.home}/{entry}"]
         args += ["--chdir", "/", "--cap-drop", "ALL", "--", "/bin/sh", "-c", command]
@@ -221,6 +231,7 @@ def check_mounts(box: Layout) -> None:
     home = box.home
     expect_ok(box, "sandbox starts", "true")
     expect_ok(box, "shared skill script is executable", "/skills/pdf-tools/scripts/run.sh")
+    expect_ok(box, "shared skill hides the personal copy", "test ! -e /skills/pdf-tools/personal")
     expect_ok(box, "shared home entry readable", f"grep -q shared-token {home}/.mytool/token")
     expect_ok(box, "own file in HOME writable", "echo x > $HOME/own && test -f $HOME/own")
     expect_ok(box, "/tmp writable", "echo x > /tmp/t")
@@ -275,6 +286,7 @@ def check_isolation(box: Layout) -> None:
 def check_host_side_delete(base: Path, home: str) -> None:
     """Why /skills must be protected on the host: removing it detaches the mount."""
     box = Layout(base, "detach", home)
+    (box.tenant / "skills" / "pdf-tools" / "personal").unlink()
     (box.tenant / "skills" / "pdf-tools").rmdir()
     argv = box.argv("echo ready; read x; ln -sfn /etc /skills && test -L /skills && echo replaced")
     index = argv.index(str(box.skills / "pdf-tools")) - 1

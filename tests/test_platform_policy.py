@@ -58,7 +58,10 @@ def test_cas_style_token_over_http(tmp_path: Path) -> None:
         headers = {"Authorization": f"Bearer {value}"}
         me = httpx.get(f"{server.url}/api/v1/me", headers=headers).json()
         assert me["username"] == "zhangsan"
-        assert httpx.get(f"{server.url}/api/v1/list?path=/", headers=headers).status_code == 200
+        assert (
+            httpx.get(f"{server.url}/api/v1/projects/demo/list?path=/", headers=headers).status_code
+            == 200
+        )
         other = token(key, ["https://elsewhere/mcp"], sender_sub="zhangsan", exp=day)
         assert (
             httpx.get(
@@ -199,7 +202,7 @@ def test_actor_claim_reaches_the_audit_log(tmp_path: Path) -> None:
     with platform_server(tmp_path, **options) as (server, key):
         value = token(key, f"{server.url}/mcp", sender_sub="zhangsan")
         made = httpx.post(
-            f"{server.url}/api/v1/dirs",
+            f"{server.url}/api/v1/projects/demo/dirs",
             json={"path": "/made"},
             headers={"Authorization": f"Bearer {value}"},
         )

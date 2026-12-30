@@ -7,28 +7,28 @@ import time
 from pathlib import Path
 from typing import Any
 
-from alembic import command
-from alembic.config import Config as AlembicConfig
-from sqlalchemy import Row, create_engine, delete, insert, select, update
+from sqlalchemy import Delete, Row, create_engine, delete, func, insert, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from fast_sandbox.adapters.storage.schema import access_tokens, mount_placeholders, ui_sessions
-from fast_sandbox.ports.storage import AccessToken, Placeholder, UiSession
+from fast_sandbox.adapters.storage.schema import (
+    access_tokens,
+    metadata,
+    mount_placeholders,
+    project_members,
+    projects,
+    ui_sessions,
+)
+from fast_sandbox.ports.storage import ROLE_ADMIN, AccessToken, Placeholder, Project, UiSession
 
-_MIGRATIONS = Path(__file__).parent / "migrations"
 
-
-def migrate(path: Path) -> None:
-    """Create or upgrade the database file. The file is readable by the service user only."""
+def create_tables(path: Path) -> None:
+    """Create the database file and its tables. The file is readable by the service user only."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
     engine = create_engine(f"sqlite:///{path}")
     try:
-        with engine.begin() as connection:
-            config = AlembicConfig()
-            config.set_main_option("script_location", str(_MIGRATIONS))
-            config.attributes["connection"] = connection
-            command.upgrade(config, "head")
+        metadata.create_all(engine)  # only what does not exist yet
     finally:
         engine.dispose()
 
@@ -136,31 +136,138 @@ class SqlPlaceholders:
     def __init__(self, engine: AsyncEngine) -> None:
         self._engine = engine
 
-    async def add(self, tenant: str, placeholder: Placeholder) -> None:
+    async def add(self, tenant: str, project: str, placeholder: Placeholder) -> None:
         async with self._engine.begin() as db:
-            await self._delete(db, tenant, placeholder.path)
+            await db.execute(self._delete(tenant, project, placeholder.path))
             await db.execute(
                 insert(mount_placeholders).values(
                     tenant=tenant,
+                    project=project,
                     path=placeholder.path,
                     kind=placeholder.kind,
                     created_at=int(time.time()),
                 )
             )
 
-    async def list_for(self, tenant: str) -> list[Placeholder]:
-        query = select(mount_placeholders).where(mount_placeholders.c.tenant == tenant)
+    async def list_for(self, tenant: str, project: str) -> list[Placeholder]:
+        query = select(mount_placeholders).where(
+            mount_placeholders.c.tenant == tenant, mount_placeholders.c.project == project
+        )
         async with self._engine.connect() as db:
             return [Placeholder(row.path, row.kind) for row in await db.execute(query)]
 
-    async def remove(self, tenant: str, path: str) -> None:
+    async def remove(self, tenant: str, project: str, path: str) -> None:
         async with self._engine.begin() as db:
-            await self._delete(db, tenant, path)
+            await db.execute(self._delete(tenant, project, path))
+
+    async def remove_project(self, project: str) -> None:
+        async with self._engine.begin() as db:
+            await db.execute(
+                delete(mount_placeholders).where(mount_placeholders.c.project == project)
+            )
 
     @staticmethod
-    async def _delete(db: Any, tenant: str, path: str) -> None:
-        await db.execute(
-            delete(mount_placeholders).where(
-                mount_placeholders.c.tenant == tenant, mount_placeholders.c.path == path
+    def _delete(tenant: str, project: str, path: str) -> Delete:
+        return delete(mount_placeholders).where(
+            mount_placeholders.c.tenant == tenant,
+            mount_placeholders.c.project == project,
+            mount_placeholders.c.path == path,
+        )
+
+
+def _project(row: Row[Any]) -> Project:
+    return Project(row.name, bool(row.auto_join), row.created_by, row.created_at)
+
+
+class SqlProjects:
+    def __init__(self, engine: AsyncEngine) -> None:
+        self._engine = engine
+
+    async def create(self, project: Project) -> bool:
+        try:
+            async with self._engine.begin() as db:
+                await db.execute(
+                    insert(projects).values(
+                        name=project.name,
+                        auto_join=project.auto_join,
+                        created_by=project.created_by,
+                        created_at=project.created_at,
+                    )
+                )
+                await db.execute(
+                    insert(project_members).values(
+                        project=project.name,
+                        username=project.created_by,
+                        role=ROLE_ADMIN,
+                        created_at=project.created_at,
+                    )
+                )
+        except IntegrityError:
+            return False
+        return True
+
+    async def get(self, name: str) -> Project | None:
+        async with self._engine.connect() as db:
+            row = (await db.execute(select(projects).where(projects.c.name == name))).first()
+        return _project(row) if row else None
+
+    async def list_all(self) -> list[Project]:
+        async with self._engine.connect() as db:
+            rows = await db.execute(select(projects).order_by(projects.c.name))
+            return [_project(row) for row in rows]
+
+    async def memberships(self, username: str) -> dict[str, str]:
+        query = select(project_members).where(project_members.c.username == username)
+        async with self._engine.connect() as db:
+            return {row.project: row.role for row in await db.execute(query)}
+
+    async def count_created_by(self, username: str) -> int:
+        query = select(func.count()).select_from(projects).where(projects.c.created_by == username)
+        async with self._engine.connect() as db:
+            return int((await db.execute(query)).scalar_one())
+
+    async def set_auto_join(self, name: str, auto_join: bool) -> None:
+        statement = update(projects).where(projects.c.name == name)
+        async with self._engine.begin() as db:
+            await db.execute(statement.values(auto_join=auto_join))
+
+    async def delete(self, name: str) -> None:
+        async with self._engine.begin() as db:
+            await db.execute(delete(project_members).where(project_members.c.project == name))
+            await db.execute(delete(projects).where(projects.c.name == name))
+
+    async def role(self, project: str, username: str) -> str | None:
+        query = select(project_members.c.role).where(
+            project_members.c.project == project, project_members.c.username == username
+        )
+        async with self._engine.connect() as db:
+            row = (await db.execute(query)).first()
+        return str(row.role) if row else None
+
+    async def members(self, project: str) -> dict[str, str]:
+        query = (
+            select(project_members)
+            .where(project_members.c.project == project)
+            .order_by(project_members.c.username)
+        )
+        async with self._engine.connect() as db:
+            return {row.username: row.role for row in await db.execute(query)}
+
+    async def set_role(self, project: str, username: str, role: str) -> None:
+        async with self._engine.begin() as db:
+            await db.execute(self._member(project, username))
+            await db.execute(
+                insert(project_members).values(
+                    project=project, username=username, role=role, created_at=int(time.time())
+                )
             )
+
+    async def remove_member(self, project: str, username: str) -> None:
+        async with self._engine.begin() as db:
+            await db.execute(self._member(project, username))
+
+    @staticmethod
+    def _member(project: str, username: str) -> Delete:
+        return delete(project_members).where(
+            project_members.c.project == project, project_members.c.username == username
         )

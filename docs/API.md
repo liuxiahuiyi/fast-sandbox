@@ -10,7 +10,8 @@ File endpoints accept either credential:
   CSRF token is needed.
 - The browser session cookie `fs_session`.
 
-Access token management (`/api/v1/tokens...`) and `logout` accept the session cookie only.
+Access token management (`/api/v1/tokens...`), project and member management, shadowed content and
+`logout` accept the session cookie only.
 
 A session is created by the configured login:
 
@@ -18,7 +19,7 @@ A session is created by the configured login:
   `<public_url>/home/callback` as the redirect URI.
 - `login = "proxy-jwt"` or a plugin: `GET /api/v1/me` creates the session from the proxy header.
 
-With a session cookie, every `POST` and `DELETE` also needs:
+With a session cookie, every `POST`, `PUT`, `PATCH` and `DELETE` also needs:
 
 - `Origin`: the scheme and host of `server.public_url`
 - `X-CSRF-Token`: `csrf_token` from `GET /api/v1/me`
@@ -28,9 +29,13 @@ Sessions last one hour.
 With `auth.disabled = true` no session, `Origin` or CSRF token is needed (see
 [Deployment](DEPLOYMENT.md#running-without-authentication)).
 
-## Paths
+## Projects and paths
 
-Paths are virtual and rooted at the tenant root, for example `/project/a.txt`. `..` is
+Files belong to a project. File and folder endpoints are below `/api/v1/projects/{project}`; in
+the sections that follow, `...` stands for that prefix. A project that does not exist and one you
+may not use both return `404 NOT_FOUND`.
+
+Paths are virtual and rooted at your root in the project, for example `/work/a.txt`. `..` is
 rejected. A path has at most 128 levels. System directories (`/usr`, `/etc`, ...) do not exist in this API. `/shared`, shared
 skills and shared HOME entries are read-only. URL-encode query parameters.
 
@@ -58,8 +63,10 @@ to 64 KiB (`413 TOO_LARGE`). A directory that cannot be read makes writes fail w
 
 ### `GET /api/v1/me`
 
+`system_admin` is true for users in `auth.admins`.
+
 ```json
-{"username": "alice", "tenant": "alice", "admin": false, "home": "/home/fast-sandbox",
+{"username": "alice", "tenant": "alice", "system_admin": false, "home": "/home/fast-sandbox",
  "csrf_token": "...",
  "upload_max_bytes": 104857600, "read_max_bytes": 10485760, "mcp_url": "https://sandbox.example.com/mcp", "token_never_allowed": false}
 ```
@@ -68,9 +75,38 @@ to 64 KiB (`413 TOO_LARGE`). A directory that cannot be read makes writes fail w
 
 Ends the session. Returns `{}`.
 
+## Projects
+
+| Endpoint | Who | Purpose |
+|---|---|---|
+| `GET /api/v1/projects` | session or Bearer | Projects you have a role in; system administrators see all |
+| `POST /api/v1/projects` | session | Create. Body `{"name": "demo", "auto_join": true}` |
+| `GET /api/v1/projects/{project}` | member | The project and your role |
+| `POST /api/v1/projects/{project}/join` | session | Join a project with `auto_join` |
+| `PATCH /api/v1/projects/{project}` | project admin | Body `{"auto_join": false}` |
+| `DELETE /api/v1/projects/{project}` | project admin | Delete with all files; `409` while the project is in use |
+| `GET /api/v1/projects/{project}/members` | project admin | `{"members": [{"username": "bob", "role": "member"}]}` |
+| `PUT /api/v1/projects/{project}/members/{username}` | project admin | Body `{"role": "admin"}`: `admin` or `member` |
+| `DELETE /api/v1/projects/{project}/members/{username}` | project admin | Remove a member |
+
+```json
+{"projects": [{"name": "demo", "role": "admin", "auto_join": true}]}
+```
+
+- Names match `^[a-z][a-z0-9_-]{0,62}$` and cannot be changed. An existing name returns `409`.
+  A user may create `limits.projects_per_user` projects.
+- The creator is a project administrator. System administrators may do everything a project
+  administrator may, in every project.
+- With `auto_join`, a user without a role becomes a member on first use of the project through
+  the API or MCP, including one who was removed: turn `auto_join` off to keep them out.
+- The last project administrator cannot be demoted or removed (`409`).
+- Deleting removes every file of the project and cannot be undone. The name can be used again and
+  starts empty. If the server still holds files of an unrecorded project of that name, creating it
+  returns `409` until the operator removes them.
+
 ## Files
 
-### `GET /api/v1/list?path=/`
+### `GET .../list?path=/`
 
 ```json
 {"entries": [{"name": "a.txt", "path": "/a.txt", "type": "file", "size": 12,
@@ -80,11 +116,13 @@ Ends the session. Returns `{}`.
 `type` is `file`, `dir`, `symlink` or `other`. For `path=/skills`, `problem` says why a skill
 is not usable.
 
-### `GET /api/v1/stat?path=/a.txt`
+At most 5000 entries are returned; `truncated` is `true` when there are more.
+
+### `GET .../stat?path=/a.txt`
 
 Returns `path`, `type`, `size`, `modified_at` and `read_only`.
 
-### `GET /api/v1/read?path=/a.txt&offset=0&limit=2000`
+### `GET .../read?path=/a.txt&offset=0&limit=2000`
 
 `offset` is the number of lines to skip; `limit` is at least 1.
 
@@ -94,7 +132,7 @@ Returns `path`, `type`, `size`, `modified_at` and `read_only`.
 
 Files larger than `limits.read_mb` return `TOO_LARGE`; use download.
 
-### `GET /api/v1/content?path=/a.txt`
+### `GET .../content?path=/a.txt`
 
 The exact text of a UTF-8 file up to `limits.read_mb`, for editing.
 
@@ -102,41 +140,41 @@ The exact text of a UTF-8 file up to `limits.read_mb`, for editing.
 {"text": "line 1\r\nline 2\n", "version": "<sha256 of the file>"}
 ```
 
-### `PUT /api/v1/content?path=/a.txt&version=<version>`
+### `PUT .../content?path=/a.txt&version=<version>`
 
 Replaces an existing text file with the request body (UTF-8, at most `limits.read_mb`, with a
 `Content-Length` header). Returns `size` and the new `version`. If the file was changed or
 removed since it was read, it returns `409 CONFLICT` and writes nothing. A command running in a
 sandbox at the same moment is not covered by this check.
 
-### `GET /api/v1/raw?path=/a.png`
+### `GET .../raw?path=/a.png`
 
 Image bytes for inline display (`png`, `jpg`, `jpeg`, `gif`, `webp` only).
 
-### `GET /api/v1/download?path=/a.txt`
+### `GET .../download?path=/a.txt`
 
 The file as an attachment.
 
-### `POST /api/v1/upload?path=/dir&overwrite=false`
+### `POST .../upload?path=/dir&overwrite=false`
 
 `multipart/form-data` with one file in the field `file`. A `Content-Length` header is
 required. The file name is taken from the part. Returns `201` with `path` and `size`. An
 existing file returns `409` unless `overwrite=true`. Maximum size: `limits.upload_mb`.
 
-### `POST /api/v1/dirs`
+### `POST .../dirs`
 
 Body `{"path": "/a/b", "parents": false}`. Returns `201`.
 
 ## Folders
 
-### `POST /api/v1/tree?scope=personal&path=/dir`
+### `POST .../tree?scope=personal&path=/dir`
 
 Uploads a folder as `Content-Type: application/zip`, with a `Content-Length` header. The zip
 holds exactly one folder, which becomes a subfolder of `path`.
 
 ```sh
 (cd repo/tools && zip -r ../../skill.zip my-skill)
-curl -X POST "$URL/api/v1/tree?path=/skills" -H "Authorization: Bearer $TOKEN" \
+curl -X POST "$URL/api/v1/projects/demo/tree?path=/skills" -H "Authorization: Bearer $TOKEN" \
     -H "Content-Type: application/zip" --data-binary @skill.zip     # -> /skills/my-skill/
 ```
 
@@ -150,26 +188,46 @@ curl -X POST "$URL/api/v1/tree?path=/skills" -H "Authorization: Bearer $TOKEN" \
 
 Returns `201` with `path`, `files` and `size`.
 
-`scope=shared` writes content that every user sees and needs an administrator
-(`auth.admins`; platform JWTs never qualify):
+`scope=shared` writes content that other users see. A project's shared directory and skills need
+a project or system administrator; the shared HOME needs a system administrator (`auth.admins`).
+Platform JWTs never qualify.
 
 | `path` | Writes to |
 |---|---|
-| `/shared/...` | the shared directory |
-| `/skills`, `/skills/<name>/...` | shared skills |
-| HOME (`home` from `/api/v1/me`) or below | shared HOME entries |
+| `/shared/...` | the project's shared directory |
+| `/skills`, `/skills/<name>/...` | the project's shared skills |
+| HOME (`home` from `/api/v1/me`) or below | shared HOME entries, **seen in every project** |
 
 Into HOME itself the zip may also hold a single file, such as `.npmrc`. A deeper path needs an
-existing entry. Shared HOME content is stored readable by the service user only.
+existing entry. Shared HOME content is stored readable by the service user only. A project's shared
+directory and skills together are limited to `limits.shared_mb` (`507 QUOTA_EXCEEDED`).
 
-### `DELETE /api/v1/tree?path=/a`
+### `DELETE .../tree?path=/a`
 
 Deletes a file, or a folder with its contents. What the path shows decides: your own content,
-or shared content, which only an administrator can delete (others get `403 READ_ONLY`).
+or shared content, which only the administrators named above can delete (others get `403 READ_ONLY`).
 Returns `{"path": "/a", "removed": "personal"}` or `"shared"`. `/`, `/skills`, `/tmp`,
 `/shared`, HOME and its parents are `PROTECTED`.
 
+## Shadowed content
+
+Personal content with the same name as shared content (`/skills/<name>` or a HOME entry) is not
+visible anywhere else. Creating such a name while the shared one exists returns `403 READ_ONLY`;
+this happens only when an administrator publishes the name later. Session cookie only.
+
+### `GET .../shadowed`
+
+```json
+{"entries": [{"path": "/skills/review", "type": "dir", "size": 4096, "modified_at": 1790000000}]}
+```
+
+### `DELETE .../shadowed?path=/skills/review`
+
+Deletes your own copy only. Returns `409` while one of your commands is running.
+
 ## Access tokens
+
+Tokens belong to you, not to a project.
 
 ### `GET /api/v1/tokens`
 

@@ -11,8 +11,7 @@ from fast_sandbox.core.paths import split
 RULES = PathRules(
     home=("home", "svc"),
     shared_skills={"pdf"},
-    shared_home={".tool": 1},
-    has_shared=True,
+    shared_home={".tool"},
 )
 
 
@@ -25,9 +24,10 @@ RULES = PathRules(
         ("/skills/mine/SKILL.md", Source.OWN),
         ("/skills/pdf", Source.SHARED_SKILL),
         ("/shared", Source.SHARED),
-        ("/home/svc", Source.OWN),
+        ("/home", Source.OWN),
+        ("/home/svc", Source.HOME),
         ("/home/svc/.tool/token", Source.SHARED_HOME),
-        ("/home/svc/.other", Source.OWN),
+        ("/home/svc/.other", Source.HOME),
     ],
 )
 def test_resolve(path: str, source: Source) -> None:

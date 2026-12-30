@@ -17,7 +17,7 @@ CALL = {
     "method": "tools/call",
     "params": {"name": "write_file", "arguments": {"file_path": "/n", "content": "1"}},
 }
-ACCEPT = {"Accept": "application/json, text/event-stream"}
+ACCEPT = {"Accept": "application/json, text/event-stream", "X-Project": "demo"}
 
 
 @pytest.fixture
@@ -31,9 +31,11 @@ def test_no_credentials_needed(open_server: Server) -> None:
     url = open_server.url
     response = httpx.post(f"{url}/mcp", json=CALL, headers=ACCEPT)
     assert response.status_code == 200 and not response.json()["result"]["isError"]
-    assert (open_server.base / "workspace" / "dev" / "n").read_text() == "1"
+    assert (open_server.base / "workspace" / "demo" / "tenants" / "dev" / "n").read_text() == "1"
     assert httpx.get(f"{url}/api/v1/me").json()["username"] == "dev"
-    made = httpx.post(f"{url}/api/v1/dirs", json={"path": "/d"}, headers={"Origin": url})
+    made = httpx.post(
+        f"{url}/api/v1/projects/demo/dirs", json={"path": "/d"}, headers={"Origin": url}
+    )
     assert made.status_code == 201
     assert '"channel": "anonymous"' in (open_server.base / "log" / "audit.jsonl").read_text()
 
@@ -47,12 +49,12 @@ def test_no_credentials_needed(open_server: Server) -> None:
         {"Origin": "null"},
     ],
 )
-@pytest.mark.parametrize("path", ["/mcp", "/api/v1/dirs"])
+@pytest.mark.parametrize("path", ["/mcp", "/api/v1/projects/demo/dirs"])
 def test_other_sites_are_refused(open_server: Server, headers: dict[str, str], path: str) -> None:
     body = CALL if path == "/mcp" else {"path": "/x"}
     response = httpx.post(f"{open_server.url}{path}", json=body, headers={**ACCEPT, **headers})
     assert response.status_code == 403
-    assert not (open_server.base / "workspace" / "dev" / "x").exists()
+    assert not (open_server.base / "workspace" / "demo" / "tenants" / "dev" / "x").exists()
 
 
 def test_remote_listen_needs_a_second_switch(tmp_path: Path) -> None:

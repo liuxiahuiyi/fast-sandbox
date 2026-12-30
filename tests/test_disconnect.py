@@ -52,6 +52,7 @@ def test_disconnect_cancels_the_command(server: Server, protocol: str) -> None:
     headers = {
         "Host": "127.0.0.1",
         "Authorization": f"Bearer {secret}",
+        "X-Project": "demo",
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
         "MCP-Protocol-Version": protocol,

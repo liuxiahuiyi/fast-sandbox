@@ -94,3 +94,6 @@ h2 { margin: 0; font-size: 18px; }
 .ov-shared-option { display: block; margin-bottom: 8px; color: var(--ov-ui-color-text-2); }
 .ov-preview__editor { width: 100%; height: 100%; resize: none; border: 0; padding: 8px 12px;
   font: 12px/20px ui-monospace, monospace; tab-size: 4; white-space: pre; background: var(--ov-ui-color-bg-1); }
+.ov-header__project { display: flex; align-items: center; gap: 8px; }
+.ov-project-form { margin: 12px auto; max-width: 480px; width: 100%; }
+.ov-table__shadowed { color: var(--ov-ui-color-text-3); }

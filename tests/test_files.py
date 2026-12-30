@@ -17,33 +17,44 @@ from fast_sandbox.adapters.filesystem.jail import LocalTree
 from fast_sandbox.core import errors
 from fast_sandbox.core.identity import ALL_SCOPES, SCOPE_READ, Principal
 from fast_sandbox.core.paths import split
+from fast_sandbox.ports.storage import Project
 from fast_sandbox.services.files import FileService
-from fast_sandbox.services.skills import Catalog
-from fast_sandbox.services.tenancy import Tenants
+from fast_sandbox.services.gate import ProjectGate
+from fast_sandbox.services.tenancy import Layout
 from tests.conftest import SKILL, make_config
 
-ALICE = Principal("alice", "alice", ALL_SCOPES, "ui")
+ALICE = Principal("alice", "alice", ALL_SCOPES, "ui", project="demo")
 
 
 def run[T](work: Coroutine[Any, Any, T]) -> T:
     return asyncio.run(work)
 
 
-def build(base: Path, storage: int = 10_000_000) -> FileService:
+def build(base: Path, storage: int = 10_000_000, home: int = 10_000_000) -> FileService:
     config = make_config(base)
-    (base / "workspace").mkdir(exist_ok=True)
-    tenants = Tenants(LocalTree(str(base / "workspace")), LocalTree, ("home", "svc"))
-    catalog = Catalog(
-        LocalTree(str(base / "shared-skills")), (LocalTree(str(base / "shared-home")),)
+    layout = Layout(
+        LocalTree(str(config.tenancy.workspace_root)),
+        LocalTree(str(config.tenancy.tenant_home_root)),
+        LocalTree,
+        ("home", "svc"),
     )
-    assert config.tenancy.shared_root
+
+    class Projects:
+        """Just enough of the repository for the gate: every project is open."""
+
+        async def get(self, name: str) -> Project:
+            return Project(name, True, "owner", 0)
+
+        async def role(self, name: str, username: str) -> str | None:
+            return "member"
+
     return FileService(
-        tenants,
-        LocalTree(str(config.tenancy.shared_root)),
-        catalog,
+        layout,
+        ProjectGate(Projects()),  # type: ignore[arg-type]
         read_max_bytes=100_000,
         write_max_bytes=100_000,
         storage_max_bytes=storage,
+        home_max_bytes=home,
     )
 
 
@@ -115,17 +126,17 @@ def test_shared_content_is_read_only(files: FileService, path: str) -> None:
 
 def test_shared_content_shadows_tenant_content(files: FileService, tmp_path: Path) -> None:
     run(files.ls(ALICE, "/"))
-    own = tmp_path / "workspace" / "alice" / "home" / "svc" / ".npmrc"
+    own = tmp_path / "home" / "tenants" / "alice" / ".npmrc"
     own.write_text("mine\n")
     assert run(files.read(ALICE, "/home/svc/.npmrc")).text == "shared-npmrc"
-    (tmp_path / "shared-home" / ".npmrc").unlink()
+    (tmp_path / "home" / "shared_home" / ".npmrc").unlink()
     assert run(files.read(ALICE, "/home/svc/.npmrc")).text == "mine"
     assert run(files.read(ALICE, "/skills/pdf-tools/SKILL.md")).total_lines > 0
     assert "pdf-tools" in names(files, "/skills")
 
 
 def test_tenants_are_separate(files: FileService) -> None:
-    bob = Principal("bob", "bob", ALL_SCOPES, "ui")
+    bob = Principal("bob", "bob", ALL_SCOPES, "ui", project="demo")
     run(files.write(ALICE, "/secret.txt", [b"alice"]))
     with pytest.raises(errors.NotFound):
         run(files.read(bob, "/secret.txt"))
@@ -134,14 +145,14 @@ def test_tenants_are_separate(files: FileService) -> None:
 
 
 def test_scopes(files: FileService) -> None:
-    reader = Principal("alice", "alice", frozenset({SCOPE_READ}), "pat")
+    reader = Principal("alice", "alice", frozenset({SCOPE_READ}), "pat", project="demo")
     with pytest.raises(errors.PermissionDenied):
         run(files.write(reader, "/a", [b"x"]))
 
 
 def test_symlinks_are_never_followed(files: FileService, tmp_path: Path) -> None:
     run(files.ls(ALICE, "/"))
-    root = tmp_path / "workspace" / "alice"
+    root = tmp_path / "workspace" / "demo" / "tenants" / "alice"
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret").write_text("host secret")
@@ -159,7 +170,7 @@ def test_symlinks_are_never_followed(files: FileService, tmp_path: Path) -> None
 
 def test_directory_repair_does_not_follow_symlinks(files: FileService, tmp_path: Path) -> None:
     run(files.ls(ALICE, "/"))
-    root = tmp_path / "workspace" / "alice"
+    root = tmp_path / "workspace" / "demo" / "tenants" / "alice"
     victim = tmp_path / "victim"
     victim.mkdir()
     os.rename(root / "home", tmp_path / "old-home")
@@ -171,7 +182,7 @@ def test_directory_repair_does_not_follow_symlinks(files: FileService, tmp_path:
 
 def test_special_files_are_not_read(files: FileService, tmp_path: Path) -> None:
     run(files.ls(ALICE, "/"))
-    os.mkfifo(tmp_path / "workspace" / "alice" / "pipe")
+    os.mkfifo(tmp_path / "workspace" / "demo" / "tenants" / "alice" / "pipe")
     with pytest.raises(errors.InvalidArgument):
         run(files.read(ALICE, "/pipe"))
 
@@ -188,7 +199,17 @@ def test_skill_rules(files: FileService, tmp_path: Path) -> None:
         run(files.mkdir(ALICE, "/skills/demo"))
     run(files.write(ALICE, "/skills/demo/SKILL.md", [SKILL.format(name="demo").encode()]))
     run(files.write(ALICE, "/skills/demo/scripts/a.sh", [b"#!/bin/sh\n"]))
-    script = tmp_path / "workspace" / "alice" / "skills" / "demo" / "scripts" / "a.sh"
+    script = (
+        tmp_path
+        / "workspace"
+        / "demo"
+        / "tenants"
+        / "alice"
+        / "skills"
+        / "demo"
+        / "scripts"
+        / "a.sh"
+    )
     assert os.access(script, os.X_OK)
     with pytest.raises(errors.SkillLayout):
         run(files.write(ALICE, "/skills/demo/extra.txt", [b"x"]))
