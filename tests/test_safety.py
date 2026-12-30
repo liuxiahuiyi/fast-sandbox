@@ -27,7 +27,7 @@ from fast_sandbox.app import create_application
 from fast_sandbox.core import errors
 from fast_sandbox.core.identity import ALL_SCOPES, SCOPE_READ
 from fast_sandbox.core.paths import ASIDE_PREFIX, TEMP_PREFIX
-from fast_sandbox.interfaces import bodies
+from fast_sandbox.interfaces.mcp import bodies
 from fast_sandbox.services import authentication
 from fast_sandbox.services import replace as swapping
 from fast_sandbox.services import tree as tree_module

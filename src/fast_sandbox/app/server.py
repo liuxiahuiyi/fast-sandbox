@@ -21,8 +21,8 @@ from fast_sandbox.adapters.storage.sql import (
 from fast_sandbox.app.identity import anonymous_principal, identity_provider, platform_verifier
 from fast_sandbox.app.storage import open_layout, prepare_directories
 from fast_sandbox.config import Config
+from fast_sandbox.interfaces.asgi import build_app
 from fast_sandbox.interfaces.context import Services
-from fast_sandbox.interfaces.web.app import build_app
 from fast_sandbox.services.authentication import BearerAuthenticator, SessionService, TokenService
 from fast_sandbox.services.execution import ExecutionService
 from fast_sandbox.services.files import FileService

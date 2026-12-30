@@ -14,9 +14,9 @@ from fast_sandbox.core.errors import (
     Unauthenticated,
 )
 from fast_sandbox.core.identity import ALL_SCOPES, Principal
-from fast_sandbox.interfaces.bodies import Bodies
 from fast_sandbox.interfaces.context import Services
-from fast_sandbox.interfaces.mcp.server import PRINCIPAL_KEY
+from fast_sandbox.interfaces.mcp.bodies import Bodies
+from fast_sandbox.interfaces.mcp.common import PRINCIPAL_KEY
 
 _STATUS = {
     "UNAUTHENTICATED": 401,

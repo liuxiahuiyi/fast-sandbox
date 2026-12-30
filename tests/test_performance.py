@@ -23,7 +23,7 @@ from fast_sandbox.adapters.sandbox import limits, runtime
 from fast_sandbox.adapters.sandbox.bwrap import Profile
 from fast_sandbox.adapters.sandbox.process import Completed
 from fast_sandbox.core import errors
-from fast_sandbox.interfaces.mcp.server import MAX_OUTPUT_CHARS, _numbered
+from fast_sandbox.interfaces.mcp.file_tools import MAX_OUTPUT_CHARS, _numbered
 from fast_sandbox.ports.sandbox import Mounts
 from fast_sandbox.services import search as search_module
 from fast_sandbox.services import skills
