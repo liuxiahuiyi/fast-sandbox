@@ -29,6 +29,7 @@ from fast_sandbox.ports.files import FileTree, Parts
 from fast_sandbox.services.archive import Archive, read_zip
 from fast_sandbox.services.files import FileService
 from fast_sandbox.services.skills import validate_skill_md
+from fast_sandbox.services.threads import run_to_completion
 from fast_sandbox.services.view import TenantView
 
 MAX_UNPACKING = 2  # uploads unpacked at the same time, across all tenants
@@ -49,6 +50,7 @@ class TreeService:
         self._shared_max = shared_max_bytes
         # By project, and "" for the shared HOME.
         self._shared_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._uploading: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._unpacking = asyncio.Semaphore(MAX_UNPACKING)
 
     async def upload(self, who: Principal, scope: str, path: str, source: IO[bytes]) -> Uploaded:
@@ -96,6 +98,7 @@ class TreeService:
             self._files.invalidate_usage(who.tenant)
             if scope == "shared":
                 view.catalog.invalidate()
+                view.catalog.shared_skills(fresh=True)  # here, so readers do not wait
             final = join((*parent, archive.name))
             return Uploaded(final, len(archive.files), archive.size, archive.digest())
 
@@ -104,8 +107,15 @@ class TreeService:
         else:
             home = split(self._files.home)
             lock = self._shared_locks["" if parent[: len(home)] == home else who.project]
-        async with lock, self._unpacking, self._files.gate.use(who) as current:
-            return await asyncio.to_thread(_writable, lambda: work(current))
+        # One upload per tenant at a time waits for a slot, and the tenant's lock is taken only
+        # with the slot, so that waiting for other tenants blocks none of its other changes.
+        async with (
+            self._uploading[who.tenant],
+            self._unpacking,
+            lock,
+            self._files.gate.use(who) as current,
+        ):
+            return await run_to_completion(lambda: _writable(lambda: work(current)))
 
     async def remove(self, who: Principal, path: str) -> str:
         """Return "personal" or "shared": what was removed."""
@@ -125,15 +135,16 @@ class TreeService:
             self._files.invalidate_usage(who.tenant)
             if target.read_only:
                 view.catalog.invalidate()
+                view.catalog.shared_skills(fresh=True)  # here, so readers do not wait
             return "shared" if target.read_only else "personal"
 
         async with self._files.lock(who.tenant), self._files.gate.use(who) as current:
-            _, target = await asyncio.to_thread(locate, current)
+            _, target = await run_to_completion(lambda: locate(current))
             if not target.read_only:  # the caller's own: no one else needs to wait
-                return await asyncio.to_thread(_writable, lambda: work(current))
+                return await run_to_completion(lambda: _writable(lambda: work(current)))
             key = "" if target.source is Source.SHARED_HOME else who.project
             async with self._shared_locks[key]:
-                return await asyncio.to_thread(_writable, lambda: work(current))
+                return await run_to_completion(lambda: _writable(lambda: work(current)))
 
     def _require_shared_room(self, view: TenantView, size: int) -> None:
         """The shared directory and skills of a project are limited together."""

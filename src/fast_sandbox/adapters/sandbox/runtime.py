@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -84,7 +85,31 @@ class BwrapSandbox:
         self.limiter = limiter
         self.net_prefix = net_prefix
         self.report = report
+        self._state_lock = threading.Lock()
+        self._use_state(state)
+
+    def _use_state(self, state: Path) -> None:
         self._filter = state / "seccomp.bpf"
+        # Removed with the sandbox, or when the process ends.
+        self._remove_state = weakref.finalize(self, shutil.rmtree, state, ignore_errors=True)
+
+    def _ensure_state(self) -> None:
+        """Temporary directories get cleaned up while a server is idle."""
+        with self._state_lock:
+            needed = [self._filter]
+            if self.profile.resolv_conf:
+                needed.append(Path(self.profile.resolv_conf))
+            if all(path.is_file() and path.stat().st_uid == os.getuid() for path in needed):
+                return
+            # A new name: someone else may have taken the old one.
+            self._remove_state()
+            state = _state_directory()
+            self._use_state(state)
+            if self.profile.resolv_conf:
+                self.profile = replace(self.profile, resolv_conf=str(_write_resolver(state)))
+
+    def close(self) -> None:
+        self._remove_state()
 
     def command_line(self, mounts: Mounts, command: str, cwd: str, prefix: list[str]) -> list[str]:
         loader = ["/bin/sh", "-ec", _WITH_FILTER, "sh", str(self._filter)]
@@ -94,6 +119,7 @@ class BwrapSandbox:
     def _execute(
         self, mounts: Mounts, command: str, cwd: str, timeout: int, cancel: threading.Event
     ) -> Completed:
+        self._ensure_state()
         with self.limiter.confine(timeout) as confinement:
             return run(
                 self.command_line(mounts, command, cwd, confinement.prefix),
@@ -151,6 +177,20 @@ def _namespaces() -> tuple[bool | None, str]:
     return (False, "") if not _try([*privileged, *base]) else (None, error)
 
 
+def _state_directory() -> Path:
+    """A private directory for the files every command needs."""
+    state = Path(tempfile.mkdtemp(prefix="fast-sandbox-"))
+    state.chmod(0o755)
+    (state / "seccomp.bpf").write_bytes(build_filter(platform.machine()))
+    return state
+
+
+def _write_resolver(state: Path) -> Path:
+    resolv = state / "resolv.conf"
+    resolv.write_text(f"nameserver {network.DNS_FORWARD}\n")
+    return resolv
+
+
 def _probe_layout(state: Path) -> Mounts:
     root = state / "probe"
     names = ("skills", "shared", "etc", "dev", "proc", "usr", "bin", "sbin", "lib", "lib64", "tmp")
@@ -167,9 +207,7 @@ def create_sandbox(settings: Settings) -> BwrapSandbox | Unavailable:
     if userns is None:
         return Unavailable(f"cannot create namespaces: {error}")
     report = {"namespaces": "user namespace" if userns else "privileged"}
-    state = Path(tempfile.mkdtemp(prefix="fast-sandbox-"))
-    state.chmod(0o755)
-    (state / "seccomp.bpf").write_bytes(build_filter(platform.machine()))
+    state = _state_directory()
     missing: dict[str, str] = {}
 
     base = ["bwrap", "--ro-bind", "/", "/"]
@@ -219,8 +257,7 @@ def _filtered_network(state: Path, profile: Profile) -> tuple[Profile, list[str]
         return "pasta or ip is not installed"
     if not os.path.exists("/dev/net/tun"):
         return "/dev/net/tun is missing"
-    resolv = state / "resolv.conf"
-    resolv.write_text(f"nameserver {network.DNS_FORWARD}\n")
+    resolv = _write_resolver(state)
     try:
         prefix = network.pasta_prefix([*network.METADATA, *network.host_addresses()])
     except (OSError, subprocess.SubprocessError) as error:

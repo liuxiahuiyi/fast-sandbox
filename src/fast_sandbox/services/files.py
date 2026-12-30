@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import BinaryIO, TypeVar
 
@@ -22,6 +22,7 @@ from fast_sandbox.core.errors import (
     PathEscape,
     QuotaExceeded,
     ReadOnly,
+    SandboxError,
     SkillInvalid,
     TooLarge,
 )
@@ -32,6 +33,7 @@ from fast_sandbox.ports.files import Entry, FileTree, Parts, Written
 from fast_sandbox.services.gate import ProjectGate
 from fast_sandbox.services.skills import check_skill, validate_skill_md
 from fast_sandbox.services.tenancy import Layout
+from fast_sandbox.services.threads import run_to_completion
 from fast_sandbox.services.view import TenantView
 
 T = TypeVar("T")
@@ -43,6 +45,8 @@ GLOB_SECONDS = 10.0
 # Searches walk whole trees in the shared thread pool; these keep them from filling it.
 MAX_SEARCHES = 4
 MAX_SEARCHES_PER_TENANT = 2
+# Reads of one tenant running at once, so that one tenant cannot occupy the whole thread pool.
+MAX_READS_PER_TENANT = 4
 MAX_LINE_CHARS = 2000
 
 
@@ -110,6 +114,11 @@ class FileService:
         # Per tenant, by project ("" is the tenant's HOME): when scanned, bytes, entries.
         self._usage: dict[str, dict[str, tuple[float, int, int]]] = {}
         self._generation: defaultdict[str, int] = defaultdict(int)
+        # The last successful scan, for when a tree is changing too fast to be scanned.
+        self._scanned: dict[tuple[str, str], tuple[int, int]] = {}
+        self._reads: defaultdict[str, asyncio.Semaphore] = defaultdict(
+            lambda: asyncio.Semaphore(MAX_READS_PER_TENANT)
+        )
         self._searches = asyncio.Semaphore(MAX_SEARCHES)
         self._tenant_searches: defaultdict[str, asyncio.Semaphore] = defaultdict(
             lambda: asyncio.Semaphore(MAX_SEARCHES_PER_TENANT)
@@ -123,6 +132,10 @@ class FileService:
     def lock(self, tenant: str) -> asyncio.Lock:
         """Serializes every change to one tenant's files, in all projects."""
         return self._locks[tenant]
+
+    def reading(self, tenant: str) -> asyncio.Semaphore:
+        """Held while a thread reads for one tenant."""
+        return self._reads[tenant]
 
     def require_room(
         self, who: Principal, view: TenantView, source: Source, size: int, added: int = 1
@@ -143,14 +156,16 @@ class FileService:
     def forget_project(self, project: str) -> None:
         for buckets in list(self._usage.values()):  # worker threads add tenants
             buckets.pop(project, None)
+        for key in [key for key in list(self._scanned) if key[1] == project]:
+            self._scanned.pop(key, None)
 
     def view(self, project: str, tenant: str) -> TenantView:
         return TenantView(self._layout.open(project, tenant), self._layout.home)
 
     async def _read(self, who: Principal, work: Callable[[TenantView], T]) -> T:
         who.require(SCOPE_READ)
-        async with self.gate.use(who):
-            return await asyncio.to_thread(lambda: work(self.view(who.project, who.tenant)))
+        async with self.reading(who.tenant), self.gate.use(who):  # checked after waiting
+            return await run_to_completion(lambda: work(self.view(who.project, who.tenant)))
 
     async def _search(self, who: Principal, work: Callable[[TenantView], T]) -> T:
         who.require(SCOPE_READ)
@@ -160,7 +175,7 @@ class FileService:
     async def _write(self, who: Principal, work: Callable[[TenantView], T]) -> T:
         who.require(SCOPE_WRITE)
         async with self._locks[who.tenant], self.gate.use(who):  # checked after waiting
-            return await asyncio.to_thread(lambda: work(self.view(who.project, who.tenant)))
+            return await run_to_completion(lambda: work(self.view(who.project, who.tenant)))
 
     # -- reading ---------------------------------------------------------------
 
@@ -277,7 +292,7 @@ class FileService:
                     continue
                 if b"\0" in data:
                     continue
-                for number, line in enumerate(data.decode("utf-8", "replace").split("\n"), 1):
+                for number, line in enumerate(_lines(data.decode("utf-8", "replace")), 1):
                     if needle in (line.casefold() if ignore_case else line):
                         matches.append(Match(printable(join(parts)), number, line[:MAX_LINE_CHARS]))
                         if len(matches) >= MAX_GREP_MATCHES:
@@ -365,9 +380,13 @@ class FileService:
             if count > 1 and not replace_all:
                 raise EditAmbiguous
             try:
-                result = text.replace(old, new).encode("utf-8")
+                grown = count * (len(new.encode("utf-8")) - len(old.encode("utf-8")))
             except UnicodeEncodeError:
                 raise InvalidArgument("new_string is not valid Unicode") from None
+            # Checked first: many matches of a long replacement would not fit in memory.
+            if len(data) + grown > self.write_max_bytes:
+                raise TooLarge(f"the result is larger than {self.write_max_bytes} bytes")
+            result = text.replace(old, new).encode("utf-8")
             written = self._store(who, view, parts, [result], True, self.write_max_bytes)
             return count, written
 
@@ -382,10 +401,14 @@ class FileService:
                 _require_skill(view, skill)
             location = view.location(target)
             self.require_room(who, view, target.source, 0)
+            missing = _missing(location.tree, location.parts)
             try:
                 location.tree.mkdir(location.parts, parents=parents)
-            finally:  # also when only some of the parents were made
+            except BaseException:  # some of the parents may have been made
                 self.invalidate_usage(who.tenant)
+                raise
+            bucket = self._quota(who.project, view, target.source)[0]
+            self._adjust(who.tenant, bucket, 0, missing)
 
         await self._write(who, work)
 
@@ -393,10 +416,20 @@ class FileService:
         parts = split(path)
 
         def work(view: TenantView) -> None:
-            location = view.location(view.rules.check_delete(parts))
+            target = view.rules.check_delete(parts)
+            location = view.location(target)
+            gone = None
+            with contextlib.suppress(SandboxError):
+                gone = location.tree.stat(location.parts)
             try:
                 location.tree.remove(location.parts, recursive=recursive)
-            finally:  # a failure may leave part of the tree removed
+            except BaseException:  # part of the tree may have been removed
+                self.invalidate_usage(who.tenant)
+                raise
+            if gone and gone.kind == "file":
+                bucket = self._quota(who.project, view, target.source)[0]
+                self._adjust(who.tenant, bucket, -gone.size, -1)
+            else:  # how much a folder held is not known
                 self.invalidate_usage(who.tenant)
 
         await self._write(who, work)
@@ -441,15 +474,12 @@ class FileService:
         replaced = current.size if current and current.kind == "file" else 0
         bucket, tree, quota = self._quota(who.project, view, target.source)
         used, entries = self._used(who.tenant, bucket, tree)
-        if current is None and entries >= self._max_files:
+        added = 0
+        if current is None:  # the file, and the folders it needs
+            added = 1 + _missing(location.tree, location.parts[:-1])
+        if added and entries + added > self._max_files:
             raise QuotaExceeded(f"there may be at most {self._max_files} files and folders")
         room = quota - used + replaced
-        new_folders = False
-        if current is None and len(location.parts) > 1:
-            try:
-                location.tree.stat(location.parts[:-1])
-            except NotFound:
-                new_folders = True  # they count too, so the next write has to look again
         if room <= 0:
             raise QuotaExceeded("storage quota is used up")
         try:
@@ -464,15 +494,16 @@ class FileService:
             if room < limit:
                 raise QuotaExceeded("storage quota would be exceeded") from None
             raise TooLarge(f"content is larger than {limit} bytes") from None
-        if new_folders:
-            self.invalidate_usage(who.tenant)
+        self._adjust(who.tenant, bucket, written.size - replaced, added)
+        return written
+
+    def _adjust(self, tenant: str, bucket: str, size: int, entries: int) -> None:
+        """Apply a change made here to the cached counts, instead of scanning again."""
         # A command of this tenant may have finished meanwhile and dropped the cached value.
         # Through one reference: the entry can be dropped by another thread at any moment.
-        buckets = self._usage.get(who.tenant, {})
+        buckets = self._usage.get(tenant, {})
         if cached := buckets.get(bucket):
-            size = cached[1] + written.size - replaced
-            buckets[bucket] = (cached[0], size, cached[2] + (current is None))
-        return written
+            buckets[bucket] = (cached[0], cached[1] + size, cached[2] + entries)
 
     def _quota(self, project: str, view: TenantView, source: Source) -> tuple[str, FileTree, int]:
         """The usage bucket, the tree it measures and its limit."""
@@ -486,10 +517,40 @@ class FileService:
         if cached and time.monotonic() - cached[0] < 30:
             return cached[1], cached[2]
         generation = self._generation[tenant]
-        size, entries = tree.usage()
+        try:
+            size, entries = tree.usage()
+        except PathEscape:  # a command keeps moving folders; the last count will do
+            if known := self._scanned.get((tenant, bucket)):
+                return known
+            raise Conflict("files are being moved; try again") from None
+        self._scanned[tenant, bucket] = (size, entries)
         if self._generation[tenant] == generation:  # otherwise it may already be stale
             self._usage.setdefault(tenant, {})[bucket] = (time.monotonic(), size, entries)
         return size, entries
+
+
+def _lines(text: str) -> Iterator[str]:
+    """``text.split("\\n")`` one line at a time, without holding all of them."""
+    start = 0
+    while (end := text.find("\n", start)) >= 0:
+        yield text[start:end]
+        start = end + 1
+    yield text[start:]
+
+
+def _missing(tree: FileTree, parts: Parts) -> int:
+    """How many of the folders along ``parts``, and the entry itself, do not exist."""
+    missing = 0
+    for depth in range(len(parts), 0, -1):
+        try:
+            tree.stat(parts[:depth])
+        except NotFound:
+            missing += 1
+        except SandboxError:  # the operation itself will report it
+            break
+        else:
+            break
+    return missing
 
 
 def _require_skill(view: TenantView, name: str) -> None:

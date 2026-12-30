@@ -129,6 +129,26 @@ def test_cli_skills_check_and_fix(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert "no such project" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("project", ["empty", "linked"])
+def test_cli_skills_fix_without_a_script_to_change(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], project: str
+) -> None:
+    config = str(toml(tmp_path))
+    skills = tmp_path / "ws" / project / "shared_skills"
+    skills.mkdir(parents=True)
+    outside = tmp_path / "outside.sh"
+    outside.write_text("#!/bin/sh\n")
+    outside.chmod(0o644)
+    if project == "linked":  # a link and a folder under scripts/ are left alone
+        script = shared_skill(tmp_path, project, 0o755)
+        (script.parent / "link.sh").symlink_to(outside)
+        (script.parent / "sub").mkdir()
+    capsys.readouterr()
+    run_cli("skills", "fix", "--config", config)
+    assert "made executable" not in capsys.readouterr().out
+    assert not os.access(outside, os.X_OK)
+
+
 def test_cli_check_env_and_serve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config = str(toml(tmp_path))
     served: dict[str, Any] = {}

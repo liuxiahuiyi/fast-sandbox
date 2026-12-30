@@ -32,7 +32,7 @@ from fast_sandbox.services.archive import MEMORY_BYTES, read_zip
 from tests.conftest import SKILL, free_port, make_config, serve, write
 from tests.test_execution import Harness
 from tests.test_files import ALICE, build
-from tests.test_runtime import Host
+from tests.test_runtime import Host, state
 from tests.test_server import mcp_calls, token
 from tests.test_tree import Api, pack, skill
 
@@ -47,7 +47,9 @@ def test_long_commands_do_not_occupy_the_shared_thread_pool(
         return Completed(0, b"", b"", False, False)
 
     monkeypatch.setattr(runtime, "run", blocking)
-    sandbox = runtime.BwrapSandbox(Profile(), limits.Rlimits(1024), [], tmp_path, {}, workers=4)
+    sandbox = runtime.BwrapSandbox(
+        Profile(), limits.Rlimits(1024), [], state(tmp_path), {}, workers=4
+    )
     mounts = Mounts(tenant_root="/ws/a", home="/home/svc", shared_root=None)
 
     async def scenario() -> None:

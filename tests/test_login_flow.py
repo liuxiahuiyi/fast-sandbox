@@ -68,9 +68,11 @@ def test_redirect_login_through_a_plugin(tmp_path: Path, monkeypatch: pytest.Mon
 
 def test_callback_needs_redirect_login(tmp_path: Path) -> None:
     for server in serve(make_config(tmp_path, free_port()), tmp_path):  # proxy-jwt
-        for path in ("/home/login", "/home/callback"):
-            response = httpx.get(f"{server.url}{path}")
-            assert response.status_code == 401 and "redirect login" in response.json()["message"]
+        response = httpx.get(f"{server.url}/home/callback")
+        assert response.status_code == 401 and "redirect login" in response.json()["message"]
+        # The page's login button: the gateway signs users in, so the page is loaded again.
+        response = httpx.get(f"{server.url}/home/login")
+        assert response.status_code == 302 and response.headers["location"] == f"{server.url}/home"
 
 
 def test_the_client_secret_is_read_from_its_file(

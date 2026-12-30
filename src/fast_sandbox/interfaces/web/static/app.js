@@ -38,7 +38,17 @@ async function api(path, options = {}) {
     const error = new Error(data.message || response.statusText);
     error.status = response.status;
     error.code = data.error;
-    if (response.status === 401) showLogin();
+    const expired = response.status === 401 ||
+      (response.status === 403 && data.message === "missing or wrong CSRF token");
+    // The session may have been renewed by a gateway or by signing in from another tab.
+    if (expired && state.me && !options.renewed && await renewSession()) {
+      return api(path, { ...options, renewed: true });
+    }
+    if (response.status === 401) {
+      // Hiding the page would hide the unsaved text with it.
+      if (isDirty()) error.message = "登录已过期。编辑内容已保留，请在新标签页重新登录，再回来保存";
+      else showLogin();
+    }
     // Removed from the current project, or it was deleted, while the page was open. A request
     // of another project, such as one that was just joined or left, says nothing about this one.
     if (data.message === "no such project" && state.project && path.startsWith(base())) {
@@ -49,6 +59,18 @@ async function api(path, options = {}) {
     throw error;
   }
   return data;
+}
+
+async function renewSession() {
+  const response = await fetch("/api/v1/me", { credentials: "same-origin" });
+  if (!response.ok) return false;
+  const me = await response.json();
+  if (me.username !== state.me.username) {  // someone else now: start over
+    if (!isDirty()) location.reload();
+    return false;
+  }
+  state.me = me;
+  return true;
 }
 
 const run = (task) => task().catch((error) => notify(error.message, true));
@@ -575,12 +597,19 @@ async function reloadProjects(name) {
 
 function showLogin() {
   $("files").hidden = $("tokens").hidden = $("settings").hidden = $("no-project").hidden = true;
-  $("project-bar").hidden = $("project-form").hidden = true;
+  $("project-form").hidden = true;
+  // The header stays as it is after signing in; its project controls wait for that.
+  $("project-bar").hidden = false;
+  for (const id of ["project", "project-new", "project-join"]) $(id).disabled = true;
+  $("settings-tab").hidden = $("logout").hidden = true;
+  $("user").textContent = "";
   $("login").hidden = false;
 }
 
 for (const tab of document.querySelectorAll(".ov-header .ov-tabs__item")) {
-  tab.addEventListener("click", () => { if (state.me) showView(tab.dataset.view); });
+  tab.addEventListener("click", () => {
+    if (state.me && $("login").hidden) showView(tab.dataset.view);
+  });
 }
 $("project").addEventListener("change", () => {
   if (mayDiscard()) selectProject($("project").value);

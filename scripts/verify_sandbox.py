@@ -36,7 +36,8 @@ USE_PASTA = True
 RESERVED = ("usr", "bin", "sbin", "lib", "lib64", "etc", "dev", "proc", "shared")
 ETC_FILES = (
     "ld.so.cache", "resolv.conf", "hosts", "nsswitch.conf",
-    "passwd", "group", "ssl", "pki", "alternatives",
+    "passwd", "group", "ssl/certs", "ssl/cert.pem", "ssl/openssl.cnf",
+    "pki/tls/certs", "pki/tls/cert.pem", "pki/tls/openssl.cnf", "pki/ca-trust", "alternatives",
 )  # fmt: skip
 DNS_FORWARD = "192.0.2.53"
 PASTA = (

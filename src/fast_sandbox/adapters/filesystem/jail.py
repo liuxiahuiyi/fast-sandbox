@@ -100,6 +100,9 @@ def _identity(fd: int) -> tuple[int, int]:
     return info.st_dev, info.st_ino
 
 
+SCAN_ATTEMPTS = 3  # running commands rename folders all the time
+
+
 def _visit(
     top: int,
     on_file: Callable[[int, str, os.stat_result], None],
@@ -408,8 +411,16 @@ class LocalTree:
                 "restore its permissions or delete it"
             )
 
-        with self._dir(parts) as fd, _translate():
-            _visit(fd, count, folder, on_denied=unreadable)
+        def scan() -> None:
+            total[:] = [0, 0]
+            with self._dir(parts) as fd, _translate():
+                _visit(fd, count, folder, on_denied=unreadable)
+
+        for _ in range(SCAN_ATTEMPTS - 1):
+            with contextlib.suppress(PathEscape):  # a folder was moved while it was being read
+                scan()
+                return total[0], total[1]
+        scan()
         return total[0], total[1]
 
     def signature(self, parts: Parts) -> int:

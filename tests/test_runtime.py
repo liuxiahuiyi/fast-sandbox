@@ -128,6 +128,14 @@ def test_privileged_fallback_and_self_test(monkeypatch: pytest.MonkeyPatch) -> N
         runtime.create_sandbox(runtime.Settings(required_commands=("python3",)))
 
 
+def state(base: Path) -> Path:
+    """What ``create_sandbox`` prepares for a sandbox."""
+    directory = base / "state"
+    directory.mkdir()
+    (directory / "seccomp.bpf").write_bytes(b"filter")
+    return directory
+
+
 @pytest.mark.parametrize(
     ("completed", "exit_code", "timed_out"),
     [
@@ -140,7 +148,7 @@ def test_results(
     exit_code: int, timed_out: bool,
 ) -> None:  # fmt: skip
     monkeypatch.setattr(runtime, "run", lambda argv, **kwargs: completed)
-    sandbox = runtime.BwrapSandbox(Profile(), limits.Rlimits(1024), [], tmp_path, {})
+    sandbox = runtime.BwrapSandbox(Profile(), limits.Rlimits(1024), [], state(tmp_path), {})
     result = asyncio.run(sandbox.run(MOUNTS, "x", "/", 5))
     assert (result.exit_code, result.timed_out) == (exit_code, timed_out)
     assert result.truncated == completed.truncated
@@ -151,7 +159,7 @@ def test_start_failure_and_cancel(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         raise OSError("no such file")
 
     monkeypatch.setattr(runtime, "run", broken)
-    sandbox = runtime.BwrapSandbox(Profile(), limits.Rlimits(1024), [], tmp_path, {})
+    sandbox = runtime.BwrapSandbox(Profile(), limits.Rlimits(1024), [], state(tmp_path), {})
     with pytest.raises(ExecFailed):
         asyncio.run(sandbox.run(MOUNTS, "x", "/", 5))
 

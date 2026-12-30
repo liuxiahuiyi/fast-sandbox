@@ -10,7 +10,8 @@
   request makes you a member.
 - The user comes from the credential and the project from the header. No tool takes a user or
   project argument.
-- A development server with `auth.disabled = true` needs no header.
+- A development server with `auth.disabled = true` needs no `Authorization` header; `X-Project` is
+  still required.
 
 ### Client setup
 

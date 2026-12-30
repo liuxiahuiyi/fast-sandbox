@@ -24,7 +24,8 @@ With a session cookie, every `POST`, `PUT`, `PATCH` and `DELETE` also needs:
 - `Origin`: the scheme and host of `server.public_url`
 - `X-CSRF-Token`: `csrf_token` from `GET /api/v1/me`
 
-Sessions last one hour.
+Sessions last one hour. When the proxy header names another user than the session, `GET /api/v1/me`
+replaces the session. `/home/login` redirects to `/home` when the login is not redirect-based.
 
 With `auth.disabled = true` no session, `Origin` or CSRF token is needed (see
 [Deployment](DEPLOYMENT.md#running-without-authentication)).

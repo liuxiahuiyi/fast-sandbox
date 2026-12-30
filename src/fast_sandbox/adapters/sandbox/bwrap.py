@@ -18,8 +18,14 @@ ETC_ENTRIES = (
     "passwd",
     "group",
     "localtime",
-    "ssl",
-    "pki",
+    # Certificates and settings only: the private keys of the host are beside them.
+    "ssl/certs",
+    "ssl/cert.pem",
+    "ssl/openssl.cnf",
+    "pki/tls/certs",
+    "pki/tls/cert.pem",
+    "pki/tls/openssl.cnf",
+    "pki/ca-trust",
     "ca-certificates",
     "alternatives",
 )

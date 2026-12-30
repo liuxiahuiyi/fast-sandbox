@@ -7,6 +7,7 @@ logout accept the session cookie only.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import json
 import mimetypes
@@ -198,12 +199,23 @@ class WebApi:
         provider = self.services.provider
         if request.headers.get("authorization", "")[:7].lower() == "bearer ":
             return JSONResponse(self._profile(await self._reader(request), ""))
+        username = None
         try:
             who, csrf = await self._who(request)
         except Unauthenticated:
             username = await provider.from_headers(request.headers) if provider else None
             if username is None:
                 raise
+        else:
+            # A gateway that now names someone else takes over from the previous session.
+            if provider and not self.services.anonymous:
+                with contextlib.suppress(Unauthenticated):
+                    username = await provider.from_headers(request.headers)
+            if username == who.username:
+                username = None
+            elif username is not None:
+                await self.services.sessions.destroy(request.cookies.get(SESSION_COOKIE, ""))
+        if username is not None:
             session_id = await self.services.sessions.create(username)
             who, csrf = await self.services.sessions.resolve(session_id)
             response = JSONResponse(self._profile(who, csrf))
@@ -227,7 +239,8 @@ class WebApi:
     async def login(self, request: Request) -> Response:
         provider = self.services.provider
         if not isinstance(provider, RedirectIdentityProvider):
-            raise Unauthenticated("this server does not use redirect login")
+            # A gateway signs users in: loading the page again is all there is to do.
+            return RedirectResponse(f"{self.services.public_url}/home", status_code=302)
         redirect = await provider.begin(self.callback)
         response = RedirectResponse(redirect.url, status_code=302)
         response.set_cookie(

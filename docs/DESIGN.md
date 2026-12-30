@@ -489,8 +489,9 @@ bwrap \                            # 进程启动时加入本次执行的 cgroup
   --ro-bind-try /etc/nsswitch.conf /etc/nsswitch.conf
   --ro-bind-try /etc/passwd /etc/passwd
   --ro-bind-try /etc/group /etc/group
-  --ro-bind-try /etc/ssl /etc/ssl
-  --ro-bind-try /etc/pki /etc/pki
+  --ro-bind-try /etc/ssl/certs /etc/ssl/certs          # 只挂证书和配置，不含 private/
+  --ro-bind-try /etc/pki/tls/certs /etc/pki/tls/certs
+  --ro-bind-try /etc/pki/ca-trust /etc/pki/ca-trust
   --ro-bind-try /etc/alternatives /etc/alternatives
   # 4. 设备与进程
   --dev /dev
@@ -546,6 +547,8 @@ bwrap 只做命名空间隔离，不做资源限制。服务以普通用户运�
 
 - 每租户 execute 并发上限为 `max_per_tenant`，默认 2。超出时排队，排队超过 10 秒返回 `QUOTA_EXCEEDED`。
 - 全局并发上限为 `max_concurrency`，默认 8。
+- 文件读取按租户限并发：同时最多 4 个读操作，搜索另限 2 个。文件操作进行中即使请求取消，名额和锁也保留到线程结束。同一租户的目录上传串行，避免占满解压名额。
+- skill 目录最多嵌套 128 层。共享 skill 正在被重新检查时，其他请求沿用上一次结果。
 - 租户存储上限为 `[limits].storage_mb`，默认 1 GiB。v1 只做扫描检查：文件工具与上传在写入前检查用量，execute 结束后扫描，超限后拒绝后续写入并告警。空文件和目录不占字节，另由 `[limits].max_files` 限制个数（含挂载点目录）。
 - 这是弱保证：单次 execute 可以超出上限，甚至写满磁盘并影响所有租户。部署时建议把数据目录放在单独的分区，避免写满系统盘。
 - 硬限制（文件系统项目配额，需要一个 root 权限的助手进程）不在 v1 范围内。
@@ -614,7 +617,7 @@ network = "allow"
 | 2 | — | `/usr` | `/usr` | `--ro-bind` | 只读 | 不可见 |
 | 3 | — | `/usr/bin`、`/usr/sbin`、`/usr/lib`、`/usr/lib64` | `/bin`、`/sbin`、`/lib`、`/lib64` | `--ro-bind` | 只读 | 不可见 |
 | 4 | — | 空 tmpfs | `/etc` | `--tmpfs` | 临时 | 不可见 |
-| 5 | — | `/etc` 下的 `ld.so.cache`、`resolv.conf`、`hosts`、`nsswitch.conf`、`passwd`、`group`、`ssl`、`pki`、`alternatives` | 同路径 | `--ro-bind`、`--ro-bind-try` | 只读 | 不可见 |
+| 5 | — | `/etc` 下的 `ld.so.cache`、`resolv.conf`、`hosts`、`nsswitch.conf`、`passwd`、`group`、`alternatives`、`ca-certificates`，以及 `ssl` 和 `pki` 下的证书与 `openssl.cnf`（不含私钥目录） | 同路径 | `--ro-bind`、`--ro-bind-try` | 只读 | 不可见 |
 | 6 | — | 内核 | `/dev`、`/proc` | `--dev`、`--proc` | 虚拟 | 不可见 |
 | 7 | 租户根 | `<ws>/demo/tenants/alice/skills` | `/skills` | `--ro-bind` | 只读 | 读写（写入校验门） |
 | 8 | 项目共享 skill | `<ws>/demo/shared_skills/pdf-tools` | `/skills/pdf-tools` | `--ro-bind` | 只读 | 只读 |
@@ -693,7 +696,7 @@ pasta --config-net --ipv4-only --no-map-gw --quiet \
 
 **运行用户**：建议用普通用户运行服务。以 root 运行时同样支持，差别如下：
 
-- 总是使用 `--unshare-user`，沙箱内映射为非 0 的 uid。
+- 能创建用户命名空间时使用 `--unshare-user`，沙箱内映射为非 0 的 uid；不能时（例如受限的容器）回退到特权方式，命令以去掉全部 capability 的 uid 0 运行。
 - `pasta` 用 `--runas` 保持当前身份。
 - 共享目录的只读只靠挂载和文件层保证，文件权限不再起作用。
 - 启动时记录告警。
@@ -802,7 +805,8 @@ keep = 10                           # 保留的旧文件数，更早的删除
 配置校验：
 
 - pydantic 校验，未知字段报错。
-- `workspace_root`、`tenant_home_root` 为绝对路径且互不嵌套。启动时检查属主与权限：两者需对服务用户可写，不允许 group 或 other 写入。
+- 沙箱所需的 seccomp 过滤器和 `resolv.conf` 放在临时目录，退出时删除；运行中被系统清理时在下次命令前重新生成。
+- `workspace_root`、`tenant_home_root` 为绝对路径且互不嵌套。启动时检查两者对服务用户可写。
 - bubblewrap 从 PATH 查找，启动时执行 `bwrap --version`，失败则拒绝启动。
 - `check-env` 检查：`openat2` 可用性、非特权 user namespace、两个目录的 `noexec` 状态、沙箱内探测脚本可执行、保留名与现有内容的冲突。
 

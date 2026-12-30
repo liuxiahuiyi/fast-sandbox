@@ -12,7 +12,7 @@ import yaml
 
 from fast_sandbox.core import skills as rules
 from fast_sandbox.core.errors import SandboxError, SkillInvalid
-from fast_sandbox.core.paths import TEMP_PREFIX
+from fast_sandbox.core.paths import MAX_DEPTH, TEMP_PREFIX
 from fast_sandbox.ports.files import FileTree, Parts
 
 log = logging.getLogger(__name__)
@@ -43,22 +43,26 @@ def check_skill(tree: FileTree, parts: Parts) -> str | None:
                 return f"unexpected entry: {entry.name}"
         with tree.open_read((*parts, rules.SKILL_FILE)) as handle:
             validate_skill_md(name, handle.read(rules.MAX_SKILL_MD_BYTES + 1))
-        return _check_contents(tree, parts, in_scripts=False)
+        return _check_contents(tree, parts)
     except SandboxError as error:
         return error.message
 
 
-def _check_contents(tree: FileTree, parts: Parts, *, in_scripts: bool) -> str | None:
-    for entry in tree.listdir(parts):
-        path = (*parts, entry.name)
-        if entry.kind == "dir":
-            scripts = in_scripts or entry.name == "scripts"
-            if problem := _check_contents(tree, path, in_scripts=scripts):
-                return problem
-        elif entry.kind != "file":
-            return f"symbolic link or special file: {entry.name}"
-        elif in_scripts and not tree.is_executable(path):
-            return f"script is not executable: {entry.name}"
+def _check_contents(tree: FileTree, skill: Parts) -> str | None:
+    """Iterative and limited in depth: a command can nest folders without end."""
+    pending = [(skill, False)]  # folder, and whether it is inside scripts/
+    while pending:
+        parts, in_scripts = pending.pop()
+        for entry in tree.listdir(parts):
+            path = (*parts, entry.name)
+            if entry.kind == "dir":
+                if len(path) >= MAX_DEPTH:
+                    return f"folders are nested deeper than {MAX_DEPTH} levels"
+                pending.append((path, in_scripts or entry.name == "scripts"))
+            elif entry.kind != "file":
+                return f"symbolic link or special file: {entry.name}"
+            elif in_scripts and not tree.is_executable(path):
+                return f"script is not executable: {entry.name}"
     return None
 
 
@@ -85,8 +89,8 @@ class Catalog:
     """The shared content that shadows same-named tenant content.
 
     Names are listed on every call, so added and removed skills are seen at once. Validating a
-    skill reads its files, so the result is kept until something in the skill changes. Callers
-    arriving together wait for one of them to read the files instead of all doing it.
+    skill reads its files, so the result is kept until something in the skill changes. While one
+    caller reads the files, others get the previous result instead of holding a thread.
     """
 
     def __init__(self, skills: FileTree, home: FileTree) -> None:
@@ -95,6 +99,7 @@ class Catalog:
         self._checked: dict[str, _Checked] = {}
         self._generation = 0
         self._lock = threading.Lock()
+        self._known: frozenset[str] | None = None  # the last complete result
 
     def invalidate(self) -> None:
         """Forget all results; called after shared content is changed through the server."""
@@ -104,7 +109,11 @@ class Catalog:
     def shared_skills(self, *, fresh: bool = False) -> set[str]:
         """``fresh`` looks at the files now instead of trusting a recent check."""
         asked = time.monotonic()
-        with self._lock:
+        known = self._known
+        if not self._lock.acquire(blocking=fresh or known is None):
+            names = (e.name for e in self.skills_tree.listdir(()))
+            return {name for name in names if name in (known or ())}
+        try:
             generation = self._generation
             checked: dict[str, _Checked] = {}
             for entry in self.skills_tree.listdir(()):
@@ -115,9 +124,13 @@ class Catalog:
                     checked[entry.name] = self._check(
                         self.skills_tree, entry.name, stamp, asked if fresh else None
                     )
+            usable = {name for name, result in checked.items() if result.usable}
             if generation == self._generation:  # otherwise it may already be stale
                 self._checked = checked
-        return {name for name, result in checked.items() if result.usable}
+                self._known = frozenset(usable)
+            return usable
+        finally:
+            self._lock.release()
 
     def _check(
         self, tree: FileTree, name: str, stamp: tuple[float, int], since: float | None

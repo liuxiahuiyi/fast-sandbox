@@ -172,7 +172,7 @@ class ExecutionService:
 
     async def shadowed(self, who: Principal) -> list[Shadowed]:
         who.require(SCOPE_READ)
-        async with self._files.gate.use(who):
+        async with self._files.reading(who.tenant), self._files.gate.use(who):
             view = await asyncio.to_thread(self._files.view, who.project, who.tenant)
             return [item for item, _, _ in await self._find_shadowed(who, view)]
 
