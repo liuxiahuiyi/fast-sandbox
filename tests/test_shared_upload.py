@@ -226,3 +226,15 @@ def test_an_empty_bearer_header_does_not_skip_the_csrf_check(
 )
 def test_one_rule_reads_the_authorization_header(header: str, credential: str | None) -> None:
     assert bearer_credential(header) == credential
+
+
+@pytest.mark.parametrize("token", [b"\xe9", b"caf\xc3\xa9", b"x" * 10_000, b""])
+def test_any_wrong_csrf_token_is_refused_not_a_server_error(
+    server: Server, boss: User, token: bytes
+) -> None:
+    refused = boss.http.post(
+        f"{server.url}/api/v1/projects/alpha/dirs",
+        json={"path": "/x"},
+        headers={b"X-CSRF-Token": token, b"Origin": server.url.encode()},
+    )
+    assert refused.status_code == 403, refused.text

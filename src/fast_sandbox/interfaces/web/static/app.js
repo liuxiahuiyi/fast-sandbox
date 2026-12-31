@@ -3,7 +3,7 @@
 
 const $ = (id) => document.getElementById(id);
 const state = {
-  me: null, projects: [], project: null, view: "files", secret: null,
+  me: null, projects: [], project: null, view: "files", secret: null, shownFolder: null,
   path: "/", expanded: new Set(["/"]), previewing: null, editor: null,
 };
 // Responses can arrive out of order. Each load takes a number; only the newest one is shown.
@@ -165,8 +165,10 @@ async function openDirectory(path) {
     ? "上传和新建到共享 HOME（所有项目的所有用户可见）"
     : "上传和新建到本项目的共享内容（项目成员可见）";
   // Where the caller's own files cannot go only shared uploads are left; elsewhere personal
-  // is the default.
-  $("upload-shared").checked = shareable && !writable;
+  // is the default, and a choice made here lasts while this folder stays open.
+  const chosen = state.shownFolder === project + path && $("upload-shared").checked;
+  state.shownFolder = project + path;
+  $("upload-shared").checked = shareable && (!writable || chosen);
   $("upload-shared").disabled = !writable;
   $("new-folder").hidden = $("upload").hidden = $("upload-folder").hidden =
     !(writable || shareable);
@@ -358,6 +360,7 @@ async function preview(entry) {
   const load = ++latest.preview;
   state.previewing = entry;
   setEditing(null);
+  $("preview-edit").hidden = true;  // offered once the content is here
   const body = $("preview-body");
   body.replaceChildren();
   $("preview-name").textContent = entry.path;
@@ -376,6 +379,7 @@ async function preview(entry) {
       if (page.total_lines > lines.length) text += "\n… 仅显示前 " + lines.length + " 行";
     }
     body.append(el("pre", "ov-preview__text", text));
+    setEditing(null);
     if (page.binary) $("preview-edit").hidden = true;
   }
   $("preview").hidden = false;
@@ -688,7 +692,8 @@ $("project-delete").addEventListener("click", () => run(async () => {
   const project = base();
   await api(project.slice(0, -1), { method: "DELETE" });
   if (stillIn(project)) state.view = "files";
-  await reloadProjects(null);  // the remembered choice: the one switched to, if any
+  // Stay in a project switched to meanwhile; only from the deleted one go elsewhere.
+  await reloadProjects(stillIn(project) ? null : state.project.name);
   notify("已删除项目 " + name);
 }));
 $("member-form").addEventListener("submit", (event) => {

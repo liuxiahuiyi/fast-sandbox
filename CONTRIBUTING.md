@@ -15,7 +15,9 @@ Dependencies point inwards: `core` imports nothing else from the project, `servi
 locks are taken are in section 16 of [the design](docs/DESIGN.md).
 
 Changes to path handling, mounts or authentication need a test that fails without them.
-`scripts/verify_sandbox.py` checks the mount layout on a real Linux host or container.
+`scripts/verify_sandbox.py` checks the mount layout on a real Linux host or container, with the
+command line the server itself builds. CI sets `REQUIRE_SANDBOX=1`, so that the real-sandbox test
+fails there instead of being skipped.
 
 CI fails when line and branch coverage together drop below 95.5 percent.
 

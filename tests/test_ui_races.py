@@ -237,3 +237,25 @@ def test_a_cut_listing_says_so(start: Start, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(files_module, "MAX_LIST_ENTRIES", 3)
     ui.page.locator("#refresh").click()
     expect(ui.page.locator("#entries")).to_contain_text("仅显示前 3 项")
+
+
+def test_deleting_a_project_keeps_the_text_typed_in_another_one(start: Start) -> None:
+    """With three projects, "the first one left" is not the one switched to."""
+    ui, server = start({**BOTH, "gamma": "admin"})
+    page = ui.page
+    write(tenant_dir(server.base, "dev", "gamma") / "kept.txt", "g")
+    page.reload()
+    expect_projects(ui, "alpha", "beta", "gamma", selected="alpha")
+    settings(ui)
+    ui.typed = "alpha"
+    hold = Hold(page, "**/api/v1/projects/alpha", "DELETE")
+    page.locator("#project-delete").click()
+    hold.wait()
+    selector(ui).select_option("gamma")
+    page.locator('[data-view="files"]').click()
+    ui.edit("kept.txt")
+    ui.area.fill("unsaved")
+    hold.release()
+    notice(ui, "已删除项目 alpha")
+    expect(selector(ui)).to_have_value("gamma")
+    expect(ui.area).to_have_value("unsaved")

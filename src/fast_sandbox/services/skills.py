@@ -6,16 +6,25 @@ import contextlib
 import logging
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import yaml
 
 from fast_sandbox.core import skills as rules
-from fast_sandbox.core.errors import SandboxError, SkillInvalid
+from fast_sandbox.core.errors import NotFound, SandboxError, SkillInvalid
 from fast_sandbox.core.paths import MAX_DEPTH, TEMP_PREFIX, printable
 from fast_sandbox.ports.files import Entry, FileTree, Parts
 
 log = logging.getLogger(__name__)
+
+
+def require_skill_md(stat: Callable[[Parts], object], skill: Parts, advice: str) -> None:
+    """Refuse to add to a skill, the folder ``skill``, that has no SKILL.md yet."""
+    try:
+        stat((*skill, rules.SKILL_FILE))
+    except NotFound:
+        raise SkillInvalid(advice) from None
 
 
 def validate_skill_md(name: str, content: bytes) -> None:

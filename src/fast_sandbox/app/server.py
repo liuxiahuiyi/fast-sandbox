@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -19,7 +20,7 @@ from fast_sandbox.adapters.storage.sql import (
     create_tables,
 )
 from fast_sandbox.app.identity import anonymous_principal, identity_provider, platform_verifier
-from fast_sandbox.app.storage import open_audit, open_layout, prepare_directories
+from fast_sandbox.app.storage import claim_data, open_audit, open_layout, prepare_directories
 from fast_sandbox.config import Config
 from fast_sandbox.interfaces.asgi import build_app
 from fast_sandbox.interfaces.context import Services
@@ -47,15 +48,23 @@ class Application:
     audit: JsonlAudit
     sandbox_report: dict[str, str]
     asgi: ASGIApp
+    claim: int | None = None  # the lock on the data directories, when this process holds it
 
     async def close(self) -> None:
         await self.engine.dispose()
         self.audit.close()
+        if self.claim is not None:
+            os.close(self.claim)
+            self.claim = None
 
 
 def create_application(config: Config) -> Application:
     prepare_directories(config)
-    remove_stale_uploads((config.tenancy.workspace_root, config.tenancy.tenant_home_root))
+    # Another process may be serving from here (``check-env`` runs this too): then leave its
+    # temporary files alone.
+    claim = claim_data(config)
+    if claim is not None:
+        remove_stale_uploads((config.tenancy.workspace_root, config.tenancy.tenant_home_root))
     create_tables(config.database.path)
     engine = create_database(config.database.path)
     audit = open_audit(config)
@@ -63,7 +72,8 @@ def create_application(config: Config) -> Application:
     limits = config.limits
     layout = open_layout(config)
 
-    layout.empty_trash()
+    if claim is not None:
+        layout.empty_trash()
     mb = 1024 * 1024
     projects = SqlProjects(engine)
     gate = ProjectGate(projects)
@@ -139,5 +149,5 @@ def create_application(config: Config) -> Application:
         await application.close()
 
     asgi = build_app(services, ui=config.ui.enabled, shutdown=shutdown)
-    application = Application(services, engine, audit, sandbox.report, asgi)
+    application = Application(services, engine, audit, sandbox.report, asgi, claim)
     return application

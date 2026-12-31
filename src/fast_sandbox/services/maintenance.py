@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import time
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -28,8 +27,10 @@ def _restore(directory: str, aside: str) -> None:
 
 
 def remove_stale_uploads(roots: Iterable[Path]) -> None:
-    """Temporary files and folders left behind by a killed process."""
-    cutoff = time.time() - 3600
+    """Temporary files and folders left behind by a killed process.
+
+    Only for a caller that knows no other process is writing below ``roots``.
+    """
     for root in roots:
         for directory, folders, files in os.walk(root):
             for name in [n for n in folders if original_name(n)]:
@@ -42,8 +43,6 @@ def remove_stale_uploads(roots: Iterable[Path]) -> None:
                 # Tenants control these trees. A file that cannot be removed must not stop the
                 # server from starting.
                 try:
-                    if os.lstat(path).st_mtime >= cutoff:
-                        continue
                     if name in folders and not os.path.islink(path):
                         shutil.rmtree(path, ignore_errors=True)
                         folders.remove(name)

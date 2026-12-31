@@ -18,6 +18,7 @@ from fast_sandbox.adapters.storage.sql import (
 from fast_sandbox.app.storage import open_audit, open_layout, prepare_directories
 from fast_sandbox.config import Config
 from fast_sandbox.core.identity import ALL_SCOPES, Principal, tenant_for
+from fast_sandbox.ports.storage import AccessToken
 from fast_sandbox.services.audit import audited
 from fast_sandbox.services.authentication import TokenService
 from fast_sandbox.services.gate import ProjectGate
@@ -31,6 +32,29 @@ def token_service(config: Config) -> tuple[TokenService, AsyncEngine]:
     create_tables(config.database.path)
     engine = create_database(config.database.path)
     return TokenService(SqlTokens(engine), allow_never=config.auth.pat_allow_never), engine
+
+
+def create_token(
+    config: Config, user: str, name: str, scopes: frozenset[str], days: int
+) -> tuple[str, AccessToken]:
+    """For the local ``token`` command. Audited as the web page's tokens are."""
+
+    async def create() -> tuple[str, AccessToken]:
+        prepare_directories(config)
+        service, engine = token_service(config)
+        audit = open_audit(config)
+        who = Principal(tenant_for(user), user, ALL_SCOPES, "cli")
+        try:
+            args = {"name": name, "scopes": sorted(scopes), "days": days}
+            async with audited(audit, who, "create_access_token", args) as record:
+                secret, token = await service.create(user, name, scopes, days)
+                record["token_id"] = token.id
+            return secret, token
+        finally:
+            await engine.dispose()
+            audit.close()
+
+    return asyncio.run(create())
 
 
 def create_project(config: Config, user: str, name: str, *, auto_join: bool) -> None:

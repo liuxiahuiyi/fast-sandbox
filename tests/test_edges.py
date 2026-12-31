@@ -232,6 +232,7 @@ class IdP:
         self.issuer = "https://idp.test"
         self.token_status = 200
         self.methods: list[str] | None = None
+        self.authorization = "https://idp.test/auth"
         self.token_request: httpx.Request | None = None
         self.userinfo: dict[str, Any] | None = None  # set to act like a provider without id_token
         real = httpx.AsyncClient
@@ -244,7 +245,7 @@ class IdP:
         if request.url.path.endswith("openid-configuration"):
             return httpx.Response(200, json={
                 "issuer": self.issuer,
-                "authorization_endpoint": "https://idp.test/auth",
+                "authorization_endpoint": self.authorization,
                 "token_endpoint": "https://idp.test/token",
                 "jwks_uri": str(self.jwks),
                 "token_endpoint_auth_methods_supported": self.methods,
@@ -502,3 +503,16 @@ def test_oidc_without_id_token(
     else:
         with pytest.raises(errors.Unauthenticated, match=reason):
             complete()
+
+
+@pytest.mark.parametrize("endpoint", ["https://idp.test/auth", "https://idp.test/auth?tenant=acme"])
+def test_an_authorization_endpoint_keeps_its_own_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, endpoint: str
+) -> None:
+    idp = IdP(tmp_path, monkeypatch)
+    idp.authorization = endpoint
+    provider = oidc.OidcProvider("https://idp.test", "client", None, "sub")
+    url = urlsplit(run(provider.begin("http://app/cb")).url)
+    query = parse_qs(url.query)
+    assert url.path == "/auth" and query["response_type"] == ["code"]
+    assert query.get("tenant") == (["acme"] if "tenant" in endpoint else None)

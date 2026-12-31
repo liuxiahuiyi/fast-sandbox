@@ -30,6 +30,8 @@ ETC_ENTRIES = (
     "alternatives",
 )
 SECCOMP_FD = 9
+# bwrap reads the filter from a descriptor: this opens the file on it.
+_WITH_FILTER = f'f="$1"; shift; exec {SECCOMP_FD}<"$f"; exec "$@"'
 
 
 @dataclass(frozen=True)
@@ -101,6 +103,20 @@ def build_argv(
     if seccomp:
         argv += ["--seccomp", str(SECCOMP_FD)]
     return [*argv, "--", "/bin/sh", "-c", command]
+
+
+def launch_argv(
+    mounts: Mounts,
+    profile: Profile,
+    command: str,
+    cwd: str,
+    *,
+    seccomp_file: str,
+    prefix: list[str],
+) -> list[str]:
+    """The whole command line: ``prefix`` (limits, network), the filter, then bwrap."""
+    loader = ["/bin/sh", "-ec", _WITH_FILTER, "sh", seccomp_file]
+    return [*prefix, *loader, *build_argv(mounts, profile, command, cwd)]
 
 
 def _inner_id(outer: int) -> str:

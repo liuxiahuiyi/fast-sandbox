@@ -18,14 +18,13 @@ from fast_sandbox.core.errors import (
     NotFound,
     QuotaExceeded,
     SandboxError,
-    SkillInvalid,
     TooLarge,
 )
 from fast_sandbox.core.identity import Principal
 from fast_sandbox.core.paths import join, printable, split
 from fast_sandbox.ports.files import Entry, FileTree, Parts, Written
 from fast_sandbox.services.replace import discard
-from fast_sandbox.services.skills import check_skill, validate_skill_md
+from fast_sandbox.services.skills import check_skill, require_skill_md, validate_skill_md
 from fast_sandbox.services.view import TenantView
 from fast_sandbox.services.workspace import Workspace
 
@@ -209,7 +208,7 @@ class FileService:
             if skill:
                 _require_skill(view, skill)
             location = view.location(target)
-            missing = _missing(location.tree, location.parts)  # all the folders it will make
+            missing = missing_entries(location.tree, location.parts)  # all the folders it will make
             self.workspace.usage.require_room(who, view, target.source, 0, missing)
             try:
                 location.tree.mkdir(location.parts, parents=parents)
@@ -288,7 +287,7 @@ class FileService:
         used, entries = self.workspace.usage.used(who.tenant, bucket, tree)
         added = 0
         if current is None:  # the file, and the folders it needs
-            added = 1 + _missing(location.tree, location.parts[:-1])
+            added = 1 + missing_entries(location.tree, location.parts[:-1])
         if added and entries + added > self.workspace.usage.max_files:
             raise QuotaExceeded(
                 f"there may be at most {self.workspace.usage.max_files} files and folders"
@@ -318,13 +317,10 @@ class FileService:
 
 
 def _require_skill(view: TenantView, name: str) -> None:
-    try:
-        view.stat((SKILLS, name, skill_rules.SKILL_FILE))
-    except NotFound:
-        raise SkillInvalid("write SKILL.md before adding other files") from None
+    require_skill_md(view.stat, (SKILLS, name), "write SKILL.md before adding other files")
 
 
-def _missing(tree: FileTree, parts: Parts) -> int:
+def missing_entries(tree: FileTree, parts: Parts) -> int:
     """How many of the folders along ``parts``, and the entry itself, do not exist."""
     missing = 0
     for depth in range(len(parts), 0, -1):

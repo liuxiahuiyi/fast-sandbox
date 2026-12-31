@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import logging
 import os
 import pwd
@@ -23,6 +24,21 @@ def service_home() -> str:
 def open_audit(config: Config) -> JsonlAudit:
     audit = config.audit
     return JsonlAudit(audit.path, audit.max_mb * 1024 * 1024, audit.keep)
+
+
+def claim_data(config: Config) -> int | None:
+    """Lock the data directories for this process; ``None`` when another one holds them.
+
+    The lock lasts until the descriptor is closed, or the process ends however it ends.
+    """
+    path = config.tenancy.tenant_home_root / ".lock"
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(descriptor)
+        return None
+    return descriptor
 
 
 def prepare_directories(config: Config) -> None:

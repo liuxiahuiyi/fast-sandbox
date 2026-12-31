@@ -33,6 +33,16 @@ class Server(_Section):
             raise ValueError("public_url must be an http(s) URL")
         return value.rstrip("/")
 
+    @field_validator("listen")
+    @classmethod
+    def _listen(cls, value: str) -> str:
+        # An empty host would mean every interface: that has to be written out.
+        host, _, port = value.rpartition(":")
+        number = int(port) if port.isascii() and port.isdigit() else 0
+        if not host.strip("[]") or not 0 < number < 65536:
+            raise ValueError("listen must be host:port, such as 127.0.0.1:8443")
+        return value
+
     @property
     def host_port(self) -> tuple[str, int]:
         host, _, port = self.listen.rpartition(":")
@@ -92,8 +102,8 @@ class Tenancy(_Section):
 class Sandbox(_Section):
     network: Literal["allow", "deny"] = "allow"
     timeout: int = Field(default=60, ge=1, le=600)
-    memory: str = Field(default="512M", pattern=r"^\d+[KMG]$")
-    cpu: str = Field(default="100%", pattern=r"^\d+%$")
+    memory: str = Field(default="512M", pattern=r"^[1-9]\d*[KMG]$")
+    cpu: str = Field(default="100%", pattern=r"^[1-9]\d*%$")
     max_concurrency: int = Field(default=8, ge=1)
     max_per_tenant: int = Field(default=2, ge=1)
     required_commands: tuple[str, ...] = ("sh", "python3")

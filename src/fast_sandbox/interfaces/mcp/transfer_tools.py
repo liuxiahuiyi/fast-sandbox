@@ -119,9 +119,14 @@ def download_command(curl: str, name: str, destination: str, *, folder: bool) ->
     taken = (
         '[ ! -e "$target" ] || { echo "$target exists already; move it away first" >&2; exit 1; }'
     )
+    # Info-ZIP drops tabs and other control characters from names unless told not to (-^).
+    unpack = (
+        "opts=-q\n"
+        "if unzip -hh 2>/dev/null | grep -q -e '-^'; then opts='-q -^'; fi\n"
+        'unzip $opts "$work/answer" -d "$work/unpacked"'
+    )
     finish = (
-        f'unzip -q "$work/answer" -d "$work/unpacked"\n{taken}\n'
-        f'mv "$work/unpacked/"{quote(name)} "$target"'
+        f'{unpack}\n{taken}\nmv "$work/unpacked/"{quote(name)} "$target"'
         if folder
         else f'chmod 644 "$work/answer"\n{taken}\nmv "$work/answer" "$target"'
     )

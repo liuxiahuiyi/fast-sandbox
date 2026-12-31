@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from fast_sandbox.core.errors import InvalidArgument, TooLarge
 from fast_sandbox.core.identity import SCOPE_WRITE
 from fast_sandbox.core.paths import normalize_name
+from fast_sandbox.interfaces.receiving import paced
 from fast_sandbox.interfaces.transfers import download_response, store_folder, stream
 from fast_sandbox.interfaces.web.guard import Endpoints
 from fast_sandbox.interfaces.web.requests import capped, json_object, length_within, read_body
@@ -137,30 +138,32 @@ class FileEndpoints(Endpoints):
         overwrite = request.query_params.get("overwrite") == "true"
         scope = _scope(request.query_params.get("scope", "personal"))
         # Content-Length can lie about a chunked body, so the bytes are counted as they arrive.
-        counted = Request(request.scope, capped(request.receive, limit + 1024 * 1024))
-        async with counted.form(max_files=1, max_fields=1) as form:
-            upload = form.get("file")
-            if not isinstance(upload, UploadFile) or not upload.filename:
-                raise InvalidArgument("send one file in the multipart field 'file'")
-            name = normalize_name(upload.filename)
-            path = f"{directory}/{name}"
-            source = upload.file
-            await asyncio.to_thread(source.seek, 0)
-            args = {"path": path, "scope": scope}
-            async with audited(self.services.audit, who, "upload", args) as record:
-                if scope == "shared":
-                    written = await self.services.tree.upload_file(
-                        who, directory, name, source, overwrite=overwrite, max_bytes=limit
-                    )
-                else:
-                    written = await self.services.files.write(
-                        who,
-                        path,
-                        iter(lambda: source.read(65536), b""),
-                        overwrite=overwrite,
-                        max_bytes=limit,
-                    )
-                record.update(bytes=written.size, sha256=written.sha256)
+        async with self.services.uploads.place(who):
+            receive = paced(capped(request.receive, limit + 1024 * 1024))
+            counted = Request(request.scope, receive)
+            async with counted.form(max_files=1, max_fields=1) as form:
+                upload = form.get("file")
+                if not isinstance(upload, UploadFile) or not upload.filename:
+                    raise InvalidArgument("send one file in the multipart field 'file'")
+                name = normalize_name(upload.filename)
+                path = f"{directory}/{name}"
+                source = upload.file
+                await asyncio.to_thread(source.seek, 0)
+                args = {"path": path, "scope": scope}
+                async with audited(self.services.audit, who, "upload", args) as record:
+                    if scope == "shared":
+                        written = await self.services.tree.upload_file(
+                            who, directory, name, source, overwrite=overwrite, max_bytes=limit
+                        )
+                    else:
+                        written = await self.services.files.write(
+                            who,
+                            path,
+                            iter(lambda: source.read(65536), b""),
+                            overwrite=overwrite,
+                            max_bytes=limit,
+                        )
+                    record.update(bytes=written.size, sha256=written.sha256)
         return JSONResponse({"path": path, "size": written.size}, status_code=201)
 
     async def make_directory(self, request: Request) -> Response:

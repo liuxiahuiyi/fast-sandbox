@@ -79,7 +79,9 @@ class OidcProvider:
                 "code_challenge_method": "S256",
             }
         )
-        return LoginRedirect(f"{metadata['authorization_endpoint']}?{query}", state)
+        endpoint = metadata["authorization_endpoint"]
+        joint = "&" if "?" in endpoint else "?"  # the endpoint may come with a query of its own
+        return LoginRedirect(f"{endpoint}{joint}{query}", state)
 
     async def complete(
         self, query: Mapping[str, str], state: Mapping[str, str], redirect_uri: str
@@ -142,7 +144,7 @@ class OidcProvider:
                 leeway=LEEWAY,
                 options={"require": ["exp", "iss", "aud"]},
             )
-        except (jwt.PyJWTError, OSError, ValueError) as error:
+        except (jwt.PyJWTError, OSError, TypeError, ValueError) as error:
             raise _failed(f"id_token rejected: {type(error).__name__}: {error}") from None
         if claims.get("nonce") != state.get("nonce"):
             raise _failed("nonce does not match")

@@ -34,14 +34,20 @@ from fast_sandbox.core.paths import MAX_DEPTH, TEMP_PREFIX, join, split
 from fast_sandbox.ports.files import FileTree, Parts, Written
 from fast_sandbox.services.archive import Archive, read_zip
 from fast_sandbox.services.concurrency import run_to_completion
-from fast_sandbox.services.files import collect_skill_md, require_text, require_unchanged
+from fast_sandbox.services.files import (
+    collect_skill_md,
+    missing_entries,
+    require_text,
+    require_unchanged,
+)
 from fast_sandbox.services.replace import discard, swap
-from fast_sandbox.services.skills import validate_skill_md
+from fast_sandbox.services.skills import require_skill_md, validate_skill_md
 from fast_sandbox.services.view import TenantView
 from fast_sandbox.services.workspace import Workspace
 
 SLOT_PATIENCE = 0.5  # seconds a slot is held while waiting for a tenant's lock
 MAX_UNPACKING = 2  # uploads unpacked at the same time, across all tenants
+_UPLOAD_FIRST = "upload the skill with its SKILL.md first"
 
 
 @dataclass(frozen=True)
@@ -104,6 +110,7 @@ class TreeService:
                         replaced_entries = 1
                 if scope == "personal":
                     entries = len(archive.files) + len(archive.folders) + (not archive.is_file)
+                    entries += missing_entries(tree, rule.target.parts[:-1])  # made on the way
                     self._workspace.usage.require_room(
                         who, view, source, archive.size - replaced, entries - replaced_entries
                     )
@@ -292,8 +299,7 @@ class TreeService:
             _, target = await run_to_completion(lambda: locate(current))
             if not target.read_only:  # the caller's own: no one else needs to wait
                 return await run_to_completion(lambda: _writable(lambda: work(current)))
-            key = "" if target.source is Source.SHARED_HOME else who.project
-            async with self._shared_locks[key]:
+            async with self._shared_lock(who.project, parts):
                 return await run_to_completion(lambda: _writable(lambda: work(current)))
 
     def _require_shared_room(self, view: TenantView, size: int) -> None:
@@ -374,18 +380,11 @@ def _publish(view: TenantView) -> None:
 
 
 def _require_shared_skill(tree: FileTree, name: str) -> None:
-    _require_skill_file(tree, (name, skill_rules.SKILL_FILE))
+    require_skill_md(tree.stat, (name,), _UPLOAD_FIRST)
 
 
 def _require_own_skill(view: TenantView, name: str) -> None:
-    _require_skill_file(view.own, (SKILLS, name, skill_rules.SKILL_FILE))
-
-
-def _require_skill_file(tree: FileTree, parts: Parts) -> None:
-    try:
-        tree.stat(parts)
-    except NotFound:
-        raise SkillInvalid("upload the skill with its SKILL.md first") from None
+    require_skill_md(view.own.stat, (SKILLS, name), _UPLOAD_FIRST)
 
 
 def _writable[T](work: Callable[[], T]) -> T:

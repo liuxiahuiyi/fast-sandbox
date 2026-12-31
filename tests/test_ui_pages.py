@@ -557,3 +557,45 @@ def test_an_upload_finishing_elsewhere_keeps_the_folder_now_open(
     ui.page.wait_for_timeout(300)
     expect(ui.row("there")).to_be_visible()  # still in /b
     expect(ui.row("keep")).to_have_count(0)
+
+
+def test_the_edit_button_waits_for_the_preview(start: Start) -> None:
+    ui = ready(start()[0])
+    ui.file("first.txt", b"one")
+    ui.file("second.txt", b"two")
+    ui.open("first.txt")
+    expect(ui.button("edit")).to_be_visible()
+    held: list[Route] = []
+    ui.page.route(re.compile(r"/read[?]"), lambda route: held.append(route))
+    ui.open("second.txt")
+    expect(ui.button("edit")).to_be_hidden()
+    for _ in range(100):
+        if held:
+            break
+        ui.page.wait_for_timeout(50)
+    held[0].continue_()
+    ui.button("edit").click()
+    expect(ui.area).to_have_value("two")
+    expect(ui.page.locator("#preview-body pre")).to_have_count(0)
+
+
+def test_the_choice_of_a_shared_upload_lasts_while_the_folder_stays_open(
+    start: Start, tmp_path: Path
+) -> None:
+    ui, _ = start(admin=True)
+    ready(ui)
+    enter(ui, "skills")
+    box = ui.page.locator("#upload-shared")
+    expect(box).not_to_be_checked()
+    box.check()
+    ui.page.locator("#refresh").click()
+    ui.page.wait_for_timeout(500)
+    expect(box).to_be_checked()
+    ui.page.locator("#breadcrumb button").first.click()
+    enter(ui, "skills")
+    expect(box).not_to_be_checked()  # a new visit starts with the caller's own files
+    box.check()
+    box.uncheck()
+    ui.page.locator("#refresh").click()
+    ui.page.wait_for_timeout(500)
+    expect(box).not_to_be_checked()

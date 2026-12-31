@@ -7,7 +7,11 @@ import subprocess
 
 DNS_FORWARD = "192.0.2.53"
 METADATA = ("169.254.0.0/16", "100.100.100.200/32")
-_BLOCK = 'while [ "$1" != -- ]; do ip route replace blackhole "$1"; shift; done; shift; exec "$@"'
+# A rule, consulted before any route: pasta copies the host's routes, and a more specific one
+# (169.254.169.254/32 through the gateway, say) would win over a blackhole route.
+_BLOCK = (
+    'while [ "$1" != -- ]; do ip rule add to "$1" prio 100 blackhole; shift; done; shift; exec "$@"'
+)
 
 
 def host_addresses() -> list[str]:

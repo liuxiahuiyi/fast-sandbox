@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import platform
 import struct
 import sys
@@ -99,6 +100,8 @@ def test_real_sandbox(tmp_path: Path) -> None:
     degraded = frozenset({"proc", "network", "limits"})
     sandbox = create_sandbox(Settings(allow_degraded=degraded))
     if "execute" in sandbox.report:
+        if os.environ.get("REQUIRE_SANDBOX"):  # CI: a skip would hide a broken sandbox
+            pytest.fail(sandbox.report["execute"])
         pytest.skip(sandbox.report["execute"])
     root = tmp_path / "tenant"
     for name in ("skills", "shared", "etc", "dev", "proc", "usr", "bin", "sbin", "lib", "lib64"):

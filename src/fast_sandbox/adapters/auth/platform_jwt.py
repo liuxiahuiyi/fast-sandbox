@@ -52,7 +52,8 @@ class PlatformJwtVerifier:
                 leeway=LEEWAY,
                 options={"require": ["exp", "iss", "aud", "sub"]},
             )
-        except (jwt.PyJWTError, OSError, json.JSONDecodeError) as error:
+        # TypeError: the token names an algorithm that does not fit the key.
+        except (jwt.PyJWTError, OSError, TypeError, json.JSONDecodeError) as error:
             log.info("platform token rejected: %s", error)
             raise Unauthenticated("invalid token") from None
         if claims["exp"] - time.time() > self._max_lifetime + LEEWAY:

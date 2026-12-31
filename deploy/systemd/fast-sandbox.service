@@ -11,7 +11,9 @@ Restart=on-failure
 Delegate=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/fast-sandbox /var/log/fast-sandbox
+# /var/lib/fast-sandbox and /var/log/fast-sandbox: created, and writable.
+StateDirectory=fast-sandbox
+LogsDirectory=fast-sandbox
 PrivateTmp=yes
 
 [Install]

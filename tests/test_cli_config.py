@@ -195,7 +195,7 @@ def test_stale_uploads_are_removed_at_startup(tmp_path: Path) -> None:
     for path in (old, user, shared):
         os.utime(path, (0, 0))
     remove_stale_uploads(data_roots(load_config(toml(tmp_path))))
-    assert not old.exists() and not shared.exists() and fresh.exists() and user.exists()
+    assert not old.exists() and not shared.exists() and not fresh.exists() and user.exists()
 
 
 def test_cli_project(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

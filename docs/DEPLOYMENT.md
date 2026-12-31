@@ -31,7 +31,8 @@ Create an unprivileged user with a home directory. The sandbox uses the same HOM
 useradd --system --create-home --home-dir /home/fast-sandbox fast-sandbox
 ```
 
-A unit file is in `deploy/systemd/`. Ubuntu 23.10 and later restrict unprivileged user
+A unit file is in `deploy/systemd/`; it creates `/var/lib/fast-sandbox` and `/var/log/fast-sandbox`.
+Ubuntu 23.10 and later restrict unprivileged user
 namespaces; add an AppArmor profile for `bwrap`.
 
 ## Data directories
@@ -57,6 +58,8 @@ fast-sandbox project create --config /etc/fast-sandbox/config.toml demo --user a
 
 `fast-sandbox skills check [--project demo]` checks the shared skills, and `skills fix` makes
 their scripts executable.
+
+`server.listen` is `host:port`. To listen on every interface, write `0.0.0.0:8443`.
 
 ## Containers
 

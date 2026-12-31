@@ -2,7 +2,7 @@
 # ruff: noqa: S101, S104, S108, S603, S607
 """Check on a real Linux host that the mount layout in docs/DESIGN.md section 8.8 behaves.
 
-Standard library only. Run as the unprivileged service user:
+Needs only the standard library and this repository. Run as the unprivileged service user:
 
     python3 scripts/verify_sandbox.py
     # include the cgroup delegation checks:
@@ -27,25 +27,32 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from fast_sandbox.adapters.sandbox.bwrap import Profile, launch_argv
+from fast_sandbox.adapters.sandbox.network import (
+    DNS_FORWARD,
+    METADATA,
+    host_addresses,
+    pasta_prefix,
+)
+from fast_sandbox.adapters.sandbox.seccomp import build_filter
+from fast_sandbox.ports.sandbox import Mounts
 
 RESULTS: list[str] = []
 # Filled in by probe_environment() according to what this host or container allows.
-PROC_ARGS = ["--proc", "/proc"]
+FRESH_PROC = True
 USE_PASTA = True
 RESERVED = ("usr", "bin", "sbin", "lib", "lib64", "etc", "dev", "proc", "shared")
+PASTA = pasta_prefix([])[: pasta_prefix([]).index("--")]
 ETC_FILES = (
     "ld.so.cache", "resolv.conf", "hosts", "nsswitch.conf",
     "passwd", "group", "ssl/certs", "ssl/cert.pem", "ssl/openssl.cnf",
     "pki/tls/certs", "pki/tls/cert.pem", "pki/tls/openssl.cnf", "pki/ca-trust", "alternatives",
 )  # fmt: skip
-DNS_FORWARD = "192.0.2.53"
-PASTA = (
-    "pasta --config-net --ipv4-only --no-map-gw --quiet "
-    f"-t none -u none -T none -U none --dns-forward {DNS_FORWARD}"
-).split()
-# Runs inside pasta's network namespace: block the given destinations, then exec bwrap.
-SETUP = 'while [ "$1" != -- ]; do ip route replace blackhole "$1"; shift; done; shift; exec "$@"'
 
 
 def run(
@@ -73,14 +80,6 @@ def run(
         proc.wait(timeout=5)
         return subprocess.CompletedProcess(argv, 124, "", f"timed out after {timeout}s")
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
-
-
-def host_addresses() -> list[str]:
-    out = subprocess.run(
-        ["ip", "-4", "-o", "addr", "show", "scope", "global"],
-        capture_output=True, text=True, check=True,
-    ).stdout  # fmt: skip
-    return [line.split()[3].split("/")[0] for line in out.splitlines()]
 
 
 def report(status: str, name: str, detail: str = "") -> None:
@@ -113,6 +112,8 @@ class Layout:
         rel = home.lstrip("/")
         self.resolv = base / "resolv.conf"
         self.resolv.write_text(f"nameserver {DNS_FORWARD}\n")
+        self.seccomp = base / "seccomp.bpf"
+        self.seccomp.write_bytes(build_filter(platform.machine()))
         for name in (*RESERVED, "tmp", "skills", rel):
             (self.tenant / name).mkdir(parents=True, exist_ok=True)
         self.tenant_home.mkdir(parents=True, exist_ok=True)
@@ -132,46 +133,35 @@ class Layout:
         (self.tenant_home / ".mytool").mkdir(exist_ok=True)
         (self.tenant_home / ".npmrc").touch()
 
-    def argv(self, command: str, network: bool = True) -> list[str]:
-        args = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
-        if network:
-            args += [
-                "--share-net",
-                "--unshare-user",
-                "--uid",
-                str(os.getuid()),
-                "--gid",
-                str(os.getgid()),
-            ]
-        args += ["--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin"]
-        args += ["--setenv", "HOME", self.home]
-        args += ["--bind", str(self.tenant), "/", "--ro-bind", "/usr", "/usr"]
-        for name in ("bin", "sbin", "lib", "lib64"):
-            if os.path.isdir(f"/{name}"):
-                args += ["--ro-bind", os.path.realpath(f"/{name}"), f"/{name}"]
-        args += ["--tmpfs", "/etc"]
-        for name in ETC_FILES:
-            args += ["--ro-bind-try", f"/etc/{name}", f"/etc/{name}"]
-        if network:
-            args += ["--ro-bind", str(self.resolv), "/etc/resolv.conf"]
-        args += ["--dev", "/dev", *PROC_ARGS]
-        args += ["--ro-bind", str(self.tenant / "skills"), "/skills"]
-        args += ["--ro-bind", str(self.skills / "pdf-tools"), "/skills/pdf-tools"]
-        args += [
-            "--ro-bind",
-            str(self.shared),
-            "/shared",
-            "--bind",
-            str(self.tenant_home),
-            self.home,
-        ]
-        for entry in (".mytool", ".npmrc"):
-            args += ["--ro-bind", str(self.shared_home / entry), f"{self.home}/{entry}"]
-        args += ["--chdir", "/", "--cap-drop", "ALL", "--", "/bin/sh", "-c", command]
-        if not (network and USE_PASTA):
-            return args
-        blocked = ["169.254.0.0/16", "100.100.100.200/32", *host_addresses()]
-        return [*PASTA, "--", "/bin/sh", "-ec", SETUP, "sh", *blocked, "--", *args]
+    def mounts(self) -> Mounts:
+        return Mounts(
+            tenant_root=str(self.tenant),
+            home=self.home,
+            shared_root=str(self.shared),
+            home_root=str(self.tenant_home),
+            skills=((str(self.skills / "pdf-tools"), "pdf-tools"),),
+            home_entries=tuple(
+                (str(self.shared_home / name), name) for name in (".mytool", ".npmrc")
+            ),
+        )
+
+    def argv(self, command: str, network: bool = True, mounts: Mounts | None = None) -> list[str]:
+        """The server's own command line: what is checked here is what it runs."""
+        filtered = network and USE_PASTA
+        profile = Profile(
+            fresh_proc=FRESH_PROC,
+            share_net=network,
+            resolv_conf=str(self.resolv) if network else None,
+        )
+        blocked = [*METADATA, *host_addresses()] if filtered else []
+        return launch_argv(
+            mounts or self.mounts(),
+            profile,
+            command,
+            "/",
+            seccomp_file=str(self.seccomp),
+            prefix=pasta_prefix(blocked) if filtered else [],
+        )
 
     def run(self, command: str, network: bool = True) -> subprocess.CompletedProcess[str]:
         return run(self.argv(command, network))
@@ -197,7 +187,7 @@ def probe(argv: list[str]) -> str:
 
 
 def probe_environment() -> None:
-    global USE_PASTA
+    global FRESH_PROC, USE_PASTA
     markers = [p for p in ("/.dockerenv", "/run/.containerenv") if os.path.exists(p)]
     masked = sum(
         " /proc/" in line for line in Path("/proc/self/mountinfo").read_text().splitlines()
@@ -211,7 +201,7 @@ def probe_environment() -> None:
     error = probe([*base, "--proc", "/proc", "true"])
     report("INFO", "fresh /proc", error or "available")
     if error:
-        PROC_ARGS[:] = ["--ro-bind", "/proc", "/proc"]
+        FRESH_PROC = False
         report("INFO", "continuing with the existing /proc bound read-only (weaker isolation)")
 
     report("INFO", "/dev/net/tun", "present" if os.path.exists("/dev/net/tun") else "missing")
@@ -281,7 +271,8 @@ def check_isolation(box: Layout) -> None:
             gateway = routes[routes.index("via") + 1]
             expect_fail(box, "gateway is not mapped to the host", connect(gateway, port))
     expect_fail(box, "metadata address unreachable", connect("169.254.169.254", 80))
-    expect_fail(box, "routes cannot be changed", "ip route del blackhole 169.254.0.0/16")
+    expect_ok(box, "metadata is blocked by a rule", "ip rule show | grep -q 169.254.0.0/16")
+    expect_fail(box, "rules cannot be changed", "ip rule del to 169.254.0.0/16")
 
 
 def check_host_side_delete(base: Path, home: str) -> None:
@@ -289,9 +280,11 @@ def check_host_side_delete(base: Path, home: str) -> None:
     box = Layout(base, "detach", home)
     (box.tenant / "skills" / "pdf-tools" / "personal").unlink()
     (box.tenant / "skills" / "pdf-tools").rmdir()
-    argv = box.argv("echo ready; read x; ln -sfn /etc /skills && test -L /skills && echo replaced")
-    index = argv.index(str(box.skills / "pdf-tools")) - 1
-    del argv[index : index + 3]  # no shared skill, so the host can rmdir skills/
+    # No shared skill, so the host can rmdir skills/.
+    argv = box.argv(
+        "echo ready; read x; ln -sfn /etc /skills && test -L /skills && echo replaced",
+        mounts=replace(box.mounts(), skills=()),
+    )
     proc = subprocess.Popen(
         argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     )

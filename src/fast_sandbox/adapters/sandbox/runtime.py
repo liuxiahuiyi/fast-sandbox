@@ -20,7 +20,7 @@ from pathlib import Path
 import anyio
 
 from fast_sandbox.adapters.sandbox import network
-from fast_sandbox.adapters.sandbox.bwrap import SECCOMP_FD, Profile, build_argv
+from fast_sandbox.adapters.sandbox.bwrap import Profile, build_argv, launch_argv
 from fast_sandbox.adapters.sandbox.limits import (
     CgroupV1,
     CgroupV2,
@@ -33,7 +33,6 @@ from fast_sandbox.core.errors import ExecFailed
 from fast_sandbox.ports.sandbox import ExecResult, Mounts
 
 log = logging.getLogger(__name__)
-_WITH_FILTER = f'f="$1"; shift; exec {SECCOMP_FD}<"$f"; exec "$@"'
 _HELP = {
     "proc": "a fresh /proc cannot be mounted "
     "(in containers: --security-opt systempaths=unconfined)",
@@ -112,9 +111,14 @@ class BwrapSandbox:
         self._remove_state()
 
     def command_line(self, mounts: Mounts, command: str, cwd: str, prefix: list[str]) -> list[str]:
-        loader = ["/bin/sh", "-ec", _WITH_FILTER, "sh", str(self._filter)]
-        bwrap = build_argv(mounts, self.profile, command, cwd)
-        return [*prefix, *self.net_prefix, *loader, *bwrap]
+        return launch_argv(
+            mounts,
+            self.profile,
+            command,
+            cwd,
+            seccomp_file=str(self._filter),
+            prefix=[*prefix, *self.net_prefix],
+        )
 
     def _execute(
         self, mounts: Mounts, command: str, cwd: str, timeout: int, cancel: threading.Event
@@ -179,9 +183,10 @@ def _namespaces() -> tuple[bool | None, str]:
 
 def _state_directory() -> Path:
     """A private directory for the files every command needs."""
+    seccomp = build_filter(platform.machine())  # first: an unknown architecture has none
     state = Path(tempfile.mkdtemp(prefix="fast-sandbox-"))
     state.chmod(0o755)
-    (state / "seccomp.bpf").write_bytes(build_filter(platform.machine()))
+    (state / "seccomp.bpf").write_bytes(seccomp)
     return state
 
 
@@ -217,7 +222,10 @@ def create_sandbox(settings: Settings) -> BwrapSandbox | Unavailable:
             "without a user namespace, a fresh /proc is required: with the host's /proc a "
             "command could reach the files of every user"
         )
-    state = _state_directory()
+    try:
+        state = _state_directory()
+    except ValueError as error:
+        return Unavailable(str(error))
     missing: dict[str, str] = {}
     report["proc"] = "new /proc" if fresh_proc else "host /proc, read-only"
     if not fresh_proc:

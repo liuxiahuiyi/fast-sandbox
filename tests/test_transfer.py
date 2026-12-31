@@ -731,3 +731,13 @@ def test_a_repository_keeps_its_history_through_download_and_upload(
     assert head.read_text() == "ref: refs/heads/main\n"
     assert remote(server, "repo", ".git", "objects", "ab", "cdef").read_text() == "object"
     assert remote(server, "repo", "code.py").read_text() == "v2"
+
+
+@needs_tools
+def test_control_characters_in_names_survive_a_download(server: Server, local: Path) -> None:
+    auth = headers(server)
+    write(remote(server, "odd", "tab\there"), "x")
+    write(remote(server, "odd", "tabhere"), "y")
+    done(run(command(server, auth, "download", "/odd", "out"), local))
+    got = {p.name: p.read_text() for p in (local / "out" / "odd").iterdir()}
+    assert got == {"tab\there": "x", "tabhere": "y"}

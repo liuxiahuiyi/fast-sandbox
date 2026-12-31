@@ -105,3 +105,34 @@ def test_more_uploads_wait_their_turn(monkeypatch: pytest.MonkeyPatch) -> None:
         assert free(uploads) == (2, 3) and free(uploads, "bob") == (2, 3)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("pause", "chunk", "fast_enough"),
+    [(0.05, 100, True), (0.1, 1, False), (0.3, 100, False)],
+)
+def test_an_upload_has_to_keep_up_on_average(
+    monkeypatch: pytest.MonkeyPatch, pause: float, chunk: int, fast_enough: bool
+) -> None:
+    """After a grace period, a trickle holds a place no longer than its bytes earn."""
+    monkeypatch.setattr(receiving, "GRACE_SECONDS", 0.2)
+    monkeypatch.setattr(receiving, "MIN_BYTES_PER_SECOND", 200)
+
+    async def scenario() -> None:
+        uploads = receiving.Uploads()
+        body = Body()
+
+        async def chunks() -> AsyncIterator[bytes]:
+            for _ in range(8):
+                await asyncio.sleep(pause)
+                yield b"x" * chunk
+
+        body.stream = chunks  # type: ignore[method-assign]
+        if fast_enough:
+            assert len(await take(uploads, ALICE, body, 10_000)) == 8 * chunk
+        else:
+            with pytest.raises(errors.InvalidArgument, match="too slow"):
+                await asyncio.wait_for(take(uploads, ALICE, body, 10_000), 5)
+        assert free(uploads) == ALL_FREE
+
+    asyncio.run(scenario())

@@ -367,6 +367,9 @@ class LocalTree:
                 if info is None:
                     with _translate(), contextlib.suppress(FileExistsError):
                         os.mkdir(name, 0o700, dir_fd=fd)
+                elif info.st_mode & stat.S_IRWXU != stat.S_IRWXU:
+                    # A command can chmod what the service relies on; it must stay usable.
+                    _allow_owner(fd, name)
                 child = self._open_child(fd, name)
                 if info is None and index == len(parts) - 1:
                     os.fchmod(child, mode)

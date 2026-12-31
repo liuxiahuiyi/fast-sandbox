@@ -33,7 +33,7 @@ class KeySet:
             self._client = jwt.PyJWKClient(source, cache_jwk_set=False, timeout=10)
         else:
             self._file = Path(source)
-        self._cached: dict[str, Any] = {}
+        self._cached: dict[str | None, Any] = {}
         self._fetched = self._attempted = float("-inf")
         self._lock = asyncio.Lock()
 
@@ -69,7 +69,8 @@ class KeySet:
         except Exception as error:  # unreachable, not JSON, no usable key
             log.warning("cannot fetch %s: %s", client.uri, error)
             return
-        self._cached = {
-            k.key_id: k.key for k in keys.keys if k.key_id and k.public_key_use in ("sig", None)
-        }
+        usable = [k for k in keys.keys if k.public_key_use in ("sig", None)]
+        self._cached = {k.key_id: k.key for k in usable if k.key_id}
+        if len(usable) == 1:  # as with a file: a token need not name the only key
+            self._cached[None] = usable[0].key
         self._fetched = time.monotonic()

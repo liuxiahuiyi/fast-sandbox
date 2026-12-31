@@ -8,6 +8,8 @@ jobs:
     strategy:
       matrix:
         python: ["3.12", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}  # otherwise "uv run" goes back to .python-version
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -20,3 +22,4 @@ jobs:
       - run: uv run pytest --cov
         env:
           REQUIRE_BROWSER: "1"
+          REQUIRE_SANDBOX: "1"

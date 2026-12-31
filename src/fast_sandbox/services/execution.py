@@ -19,6 +19,7 @@ from fast_sandbox.core.errors import (
     InvalidArgument,
     NotFound,
     QuotaExceeded,
+    ReadOnly,
     SandboxError,
 )
 from fast_sandbox.core.identity import SCOPE_EXECUTE, SCOPE_READ, SCOPE_WRITE, Principal
@@ -148,23 +149,31 @@ class ExecutionService:
                 return False
 
         if not await asyncio.to_thread(present):
+            await self._drop_outdated(tenant, project, tree, parts, kind)
             # Recorded first, so an interrupted run cannot leave an unknown placeholder.
             await self._placeholders.add(tenant, project, Placeholder(join(parts), kind))
             create = tree.ensure_dir if kind == "dir" else tree.ensure_file
             await asyncio.to_thread(create, parts)
 
+    async def _drop_outdated(
+        self, tenant: str, project: str, tree: FileTree, parts: Parts, kind: str
+    ) -> None:
+        """Remove our own mount point of another kind: shared content went from file to folder or
+        back. What it was mounted from is gone, so a running command loses nothing.
+        """
+        path = join(parts)
+        for placeholder in await self._placeholders.list_for(tenant, project):
+            if placeholder.path == path and placeholder.kind != kind:
+                await asyncio.to_thread(_remove_if_empty, tree, parts)
+                await self._placeholders.remove(tenant, project, path)
+
     async def _cleanup(
         self, tenant: str, project: str, tree: FileTree, wanted: dict[Parts, str]
     ) -> None:
-        def remove_if_empty(parts: Parts) -> None:
-            with contextlib.suppress(SandboxError):
-                if _is_empty(tree, parts, tree.stat(parts)):
-                    tree.remove(parts, recursive=False)
-
         keep = {join(parts) for parts in wanted}
         for placeholder in await self._placeholders.list_for(tenant, project):
             if placeholder.path not in keep:
-                await asyncio.to_thread(remove_if_empty, split(placeholder.path))
+                await asyncio.to_thread(_remove_if_empty, tree, split(placeholder.path))
                 await self._placeholders.remove(tenant, project, placeholder.path)
 
     # -- personal content covered by shared content ----------------------------
@@ -215,7 +224,7 @@ class ExecutionService:
                     # An empty mount point the service made is not the tenant's content.
                     if join(parts) in placeholders and _is_empty(tree, parts, entry):
                         continue
-                    size = tree.disk_usage(parts) if entry.kind == "dir" else entry.size
+                    size = _size(tree, parts, entry)
                     path = printable(join((*shown, entry.name)))
                     found.append((Shadowed(path, entry.kind, size, entry.mtime), tree, parts))
             return found
@@ -223,7 +232,25 @@ class ExecutionService:
         return await asyncio.to_thread(find)
 
 
+def _size(tree: FileTree, parts: Parts, entry: Entry) -> int:
+    if entry.kind != "dir":
+        return entry.size
+    try:
+        return tree.disk_usage(parts)
+    except (QuotaExceeded, ReadOnly):  # not readable: it must still be listed and removable
+        return 0
+
+
+def _remove_if_empty(tree: FileTree, parts: Parts) -> None:
+    with contextlib.suppress(SandboxError):
+        if _is_empty(tree, parts, tree.stat(parts)):
+            tree.remove(parts, recursive=False)
+
+
 def _is_empty(tree: FileTree, parts: Parts, entry: Entry) -> bool:
     if entry.kind == "dir":
-        return not tree.listdir(parts)
+        try:
+            return not tree.listdir(parts)
+        except ReadOnly:
+            return False
     return entry.kind == "file" and entry.size == 0

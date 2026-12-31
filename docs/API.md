@@ -207,8 +207,10 @@ curl -X POST "$URL/api/v1/projects/demo/tree?path=/skills" -H "Authorization: Be
   lose its history. Symbolic links, absolute paths and `..`
   are refused.
 - The archive and the unpacked content are each limited to `limits.upload_mb`, with at most
-  20,000 entries. An upload that stops arriving for 60 seconds is given up, and at most four of your
-  folder uploads run at a time; more wait their turn.
+  20,000 entries. Entries must be stored or deflated; other compression methods are refused.
+- Every upload, of a file or a folder, is given up when nothing arrives for 60 seconds, or when
+  after the first 60 seconds it averages less than 16 KiB/s. At most four of your uploads run at a
+  time; more wait up to 60 seconds.
 - Below `/skills` the Agent Skills rules apply; `scripts/` files become executable.
 
 Returns `201` with `path`, `files` and `size`.

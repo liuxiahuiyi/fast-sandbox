@@ -324,10 +324,11 @@ def test_stale_staging_folders_are_removed(tmp_path: Path) -> None:
     for folder in stale:
         (folder / "inner").mkdir(parents=True)
         os.utime(folder, (0, 0))
+    # Left by a process killed a moment ago, then restarted at once.
     fresh = config.tenancy.workspace_root / "demo" / "shared" / ".fs-tmp-new"
     fresh.mkdir()
     remove_stale_uploads(data_roots(config))
-    assert not any(f.exists() for f in stale) and fresh.exists()
+    assert not any(f.exists() for f in (*stale, fresh))
 
 
 @pytest.mark.parametrize(

@@ -23,6 +23,9 @@ MAX_DIRECTORY_BYTES = 4 * 1024 * 1024
 # What may be read besides the directory: the search for its end record (a comment of 64 KiB).
 END_RECORD_BYTES = 128 * 1024
 _IGNORED = {"__MACOSX", ".DS_Store"}  # what macOS adds on its own
+# The only methods every supported Python inflates in bounded memory: before 3.13, a few hundred
+# bytes of bzip2 or LZMA could take gigabytes.
+_METHODS = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
 
 
 CHUNK = 64 * 1024
@@ -157,6 +160,8 @@ def _read(source: IO[bytes], max_bytes: int, store: IO[bytes]) -> Archive:
                     continue
                 if parts in files:
                     raise InvalidArgument("the archive contains a name twice")
+                if info.compress_type not in _METHODS:
+                    raise InvalidArgument("compress the archive with deflate, or not at all")
                 offset, digest = total, hashlib.sha256()
                 with archive.open(info) as handle:
                     while data := handle.read(CHUNK):

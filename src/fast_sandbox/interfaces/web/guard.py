@@ -49,7 +49,9 @@ class Endpoints:
             return who
         if request.headers.get("origin") != self.origin:
             raise PermissionDenied("request origin does not match public_url")
-        if not hmac.compare_digest(request.headers.get("x-csrf-token", ""), csrf):
+        # As bytes: comparing text fails on anything but ASCII, and anyone can send that.
+        given = request.headers.get("x-csrf-token", "").encode("latin-1")
+        if not hmac.compare_digest(given, csrf.encode()):
             raise PermissionDenied("missing or wrong CSRF token")
         return who
 

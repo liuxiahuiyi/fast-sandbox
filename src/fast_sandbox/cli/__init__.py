@@ -15,14 +15,14 @@ from fast_sandbox.app import (
     CapabilityError,
     create_application,
     create_project,
+    create_token,
     service_home,
     skill_report,
     skill_roots,
-    token_service,
 )
 from fast_sandbox.config import Config, ConfigError, load_config
 from fast_sandbox.core.errors import SandboxError
-from fast_sandbox.core.identity import SCOPE_READ, SCOPE_WRITE, tenant_for
+from fast_sandbox.core.identity import SCOPE_READ, SCOPE_WRITE
 
 DEFAULT_CONFIG = "/etc/fast-sandbox/config.toml"
 
@@ -44,19 +44,10 @@ def _check_env(config: Config) -> int:
 
 
 def _token(config: Config, args: argparse.Namespace) -> int:
-    async def create() -> None:
-        service, engine = token_service(config)
-        try:
-            tenant_for(args.user)
-            secret, token = await service.create(
-                args.user, args.name, frozenset(args.scope or (SCOPE_READ, SCOPE_WRITE)), args.days
-            )
-        finally:
-            await engine.dispose()
-        print(secret)
-        print(f"id={token.id} scopes={' '.join(sorted(token.scopes))}", file=sys.stderr)
-
-    asyncio.run(create())
+    scopes = frozenset(args.scope or (SCOPE_READ, SCOPE_WRITE))
+    secret, token = create_token(config, args.user, args.name, scopes, args.days)
+    print(secret)
+    print(f"id={token.id} scopes={' '.join(sorted(token.scopes))}", file=sys.stderr)
     return 0
 
 
