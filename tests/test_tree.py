@@ -8,7 +8,6 @@ import stat
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
@@ -18,23 +17,8 @@ from fast_sandbox.core.identity import SCOPE_READ
 from fast_sandbox.services.archive import MAX_ENTRIES, read_zip
 from fast_sandbox.services.files import FileService
 from tests.conftest import SKILL, Server, data_roots, free_port, make_config, serve
-from tests.test_server import session, token
-
-
-def pack(files: dict[str, str], modes: dict[str, int] | None = None) -> bytes:
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        for name, content in files.items():
-            info = zipfile.ZipInfo(name)
-            info.external_attr = (modes or {}).get(name, 0o100644) << 16
-            archive.writestr(info, content)
-    return buffer.getvalue()
-
-
-def skill(name: str, **extra: str) -> dict[str, str]:
-    files = {f"{name}/SKILL.md": SKILL.format(name=name)}
-    files.update({f"{name}/{path}": content for path, content in extra.items()})
-    return files
+from tests.support.server import session
+from tests.support.tree import Api, pack, skill
 
 
 @pytest.fixture
@@ -43,31 +27,6 @@ def server(tmp_path: Path) -> Iterator[Server]:
     limits: dict[str, object] = {"upload_mb": 1, "storage_mb": 2}
     config = make_config(tmp_path, free_port(), auth=auth, limits=limits)
     yield from serve(config, tmp_path)
-
-
-class Api:
-    def __init__(self, server: Server, user: str = "alice", **kw: Any) -> None:
-        self.url = server.url
-        self.auth = {"Authorization": f"Bearer {token(server, user, **kw)}"}
-
-    def upload(self, path: str, content: bytes, scope: str | None = None) -> httpx.Response:
-        params = {"path": path, **({"scope": scope} if scope else {})}
-        headers = {**self.auth, "Content-Type": "application/zip"}
-        return httpx.post(
-            f"{self.url}/api/v1/projects/demo/tree", params=params, content=content, headers=headers
-        )
-
-    def delete(self, path: str) -> httpx.Response:
-        url = f"{self.url}/api/v1/projects/demo/tree"
-        return httpx.delete(url, params={"path": path}, headers=self.auth, timeout=60)
-
-    def get(self, endpoint: str, **params: str) -> httpx.Response:
-        prefix = "" if endpoint == "me" else "projects/demo/"
-        url = f"{self.url}/api/v1/{prefix}{endpoint}"
-        return httpx.get(url, params=params, headers=self.auth)
-
-    def names(self, path: str) -> list[str]:
-        return [e["name"] for e in self.get("list", path=path).json()["entries"]]
 
 
 def test_folder_becomes_a_subdirectory_and_is_replaced_as_a_whole(server: Server) -> None:

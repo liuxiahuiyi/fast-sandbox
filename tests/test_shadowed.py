@@ -21,8 +21,8 @@ from tests.conftest import (
     tenant_dir,
     write,
 )
-from tests.test_projects import User, mcp
-from tests.test_server import token
+from tests.support.projects import User, mcp
+from tests.support.server import token
 
 SHADOWED = "projects/demo/shadowed"
 

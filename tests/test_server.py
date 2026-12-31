@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 from collections.abc import Iterator
@@ -10,56 +9,13 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import httpx2
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-from mcp import Client
-from mcp.client.streamable_http import streamable_http_client
 
 from fast_sandbox.core.identity import ALL_SCOPES, SCOPE_READ
 from tests.conftest import PROXY_KEY, Server, free_port, make_config, serve
-
-
-def token(server: Server, user: str = "alice", scopes: frozenset[str] = ALL_SCOPES) -> str:
-    # The server's database is used from a separate engine in this thread.
-    from fast_sandbox.app import token_service
-    from fast_sandbox.config import Config
-
-    async def create() -> str:
-        service, engine = token_service(
-            Config.model_validate(
-                {
-                    "tenancy": {
-                        "workspace_root": server.base / "workspace",
-                        "tenant_home_root": server.base / "home",
-                    },
-                    "database": {"url": f"sqlite:///{server.base}/db/fs.db"},
-                    "audit": {"path": server.base / "log" / "audit.jsonl"},
-                }
-            )
-        )
-        try:
-            secret, _ = await service.create(user, "test", scopes)
-        finally:
-            await engine.dispose()
-        return secret
-
-    return asyncio.run(create())
-
-
-def mcp_calls(url: str, credential: str, calls: list[tuple[str, dict[str, Any]]]) -> list[Any]:
-    async def go() -> list[Any]:
-        headers = {"Authorization": f"Bearer {credential}", "X-Project": "demo"}
-        async with httpx2.AsyncClient(headers=headers) as http:
-            transport = streamable_http_client(f"{url}/mcp", http_client=http)
-            async with Client(transport) as client:
-                results: list[Any] = [(await client.list_tools()).tools]
-                for name, arguments in calls:
-                    results.append(await client.call_tool(name, arguments))
-                return results
-
-    return asyncio.run(go())
+from tests.support.server import mcp_calls, session, token
 
 
 def test_mcp_tools(server: Server) -> None:
@@ -153,25 +109,6 @@ def test_platform_tokens(platform: tuple[Server, rsa.RSAPrivateKey]) -> None:
             f"{server.url}/mcp", json={}, headers={"Authorization": f"Bearer {bad}"}
         )
         assert response.status_code == 401
-
-
-def session(server: Server, username: str = "alice") -> tuple[httpx.Client, dict[str, str]]:
-    service = server.application.services.sessions
-
-    async def create() -> str:
-        from fast_sandbox.adapters.storage.sql import SqlSessions, create_database
-        from fast_sandbox.services.authentication import SessionService
-
-        engine = create_database(server.base / "db" / "fs.db")
-        try:
-            return await SessionService(SqlSessions(engine)).create(username)
-        finally:
-            await engine.dispose()
-
-    assert service.ttl_seconds
-    client = httpx.Client(base_url=server.url, cookies={"fs_session": asyncio.run(create())})
-    csrf = client.get("/api/v1/me").json()["csrf_token"]
-    return client, {"Origin": server.url, "X-CSRF-Token": csrf}
 
 
 def test_web_ui_files(server: Server) -> None:

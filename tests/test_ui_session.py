@@ -9,9 +9,9 @@ import pytest
 from playwright.sync_api import Browser, Error, Page, Route, expect
 
 from tests.conftest import add_project, free_port, make_config, serve
-from tests.test_fairness import gateway
-from tests.test_ui_pages import Start, notice, ready, start
-from tests.ui_support import Ui
+from tests.support.server import gateway
+from tests.support.ui import Ui
+from tests.support.ui_pages import Start, notice, ready, start
 
 __all__ = ["start"]
 pytestmark = pytest.mark.browser

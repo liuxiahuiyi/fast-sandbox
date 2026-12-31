@@ -12,8 +12,8 @@ import pytest
 
 from fast_sandbox.core.identity import SCOPE_READ
 from tests.conftest import SKILL, Server, free_port, make_config, serve
-from tests.test_server import mcp_calls, session, token
-from tests.test_tree import Api, pack
+from tests.support.server import mcp_calls, session, token
+from tests.support.tree import Api, pack
 
 
 @pytest.fixture

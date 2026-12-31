@@ -24,8 +24,8 @@ from fast_sandbox.services import search as search_module
 from fast_sandbox.services.files import FileService
 from fast_sandbox.services.skills import validate_skill_md
 from tests.conftest import PROXY_KEY, Server, make_config
-from tests.test_files import ALICE, build, run, search_of
-from tests.test_server import mcp_calls, session, token
+from tests.support.files import ALICE, build, run, search_of
+from tests.support.server import mcp_calls, session, token
 
 
 @pytest.fixture

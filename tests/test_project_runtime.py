@@ -18,8 +18,8 @@ from fast_sandbox.core import errors
 from fast_sandbox.core.identity import ALL_SCOPES, Principal
 from fast_sandbox.ports.sandbox import Mounts
 from tests.conftest import add_project, make_config, write
-from tests.test_execution import Harness
-from tests.test_sandbox import MOUNTS, pairs
+from tests.support.execution import Harness
+from tests.support.sandbox import MOUNTS, pairs
 
 
 def in_project(name: str, tenant: str = "alice") -> Principal:

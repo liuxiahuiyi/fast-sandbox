@@ -35,7 +35,7 @@ from fast_sandbox.core.identity import ALL_SCOPES, SCOPE_READ, Principal
 from fast_sandbox.core.paths import TEMP_PREFIX
 from fast_sandbox.services import archive
 from tests.conftest import Server, free_port, make_config, serve, write
-from tests.test_files import search_of
+from tests.support.files import search_of
 
 ALICE = Principal("alice", "alice", ALL_SCOPES, "ui", project="demo")
 needs_permissions = pytest.mark.skipif(os.getuid() == 0, reason="root ignores file permissions")

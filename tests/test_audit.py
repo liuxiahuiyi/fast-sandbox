@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from fast_sandbox.adapters.audit.jsonl import JsonlAudit
@@ -23,3 +24,11 @@ def test_secrets_are_redacted(tmp_path: Path) -> None:
     text = (tmp_path / "audit.jsonl").read_text()
     for secret in ("abc123", "hunter2", "zzz9"):
         assert secret not in text
+
+
+def test_a_record_with_a_lone_surrogate_is_still_written(tmp_path: Path) -> None:
+    audit = JsonlAudit(tmp_path / "audit.jsonl", max_bytes=10_000, keep=1)
+    audit.write({"path": "a\udcffb", "name": "项目"})
+    audit.close()
+    (record,) = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    assert record["path"].startswith("a") and record["name"] == "项目"

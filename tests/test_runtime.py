@@ -15,46 +15,10 @@ from fast_sandbox.adapters.sandbox.bwrap import Profile, system_binds
 from fast_sandbox.adapters.sandbox.process import Completed, run
 from fast_sandbox.core.errors import ExecFailed
 from fast_sandbox.ports.sandbox import Mounts
+from tests.support.sandbox import Host, state
 
 MOUNTS = Mounts(tenant_root="/ws/a", home="/home/svc", shared_root=None)
 ALL = frozenset({"proc", "network", "limits"})
-
-
-class Host:
-    """What the fake host allows."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, **allowed: bool) -> None:
-        self.allowed = {"bwrap": True, "userns": True, "privileged": False, "proc": True,
-                        "pasta": True, "tun": True, "cgroup": True, "selftest": True,
-                        **allowed}  # fmt: skip
-        monkeypatch.setattr("platform.machine", lambda: "x86_64")
-        monkeypatch.setattr("shutil.which", self.which)
-        monkeypatch.setattr(runtime, "_try", self.attempt)
-        monkeypatch.setattr(runtime, "run", self.run)
-        monkeypatch.setattr("os.path.exists", lambda p: self.allowed["tun"])
-        monkeypatch.setattr(network, "host_addresses", lambda: ["10.0.0.5"])
-        monkeypatch.setattr(limits.CgroupV2, "detect", self.cgroup)
-        monkeypatch.setattr(limits.CgroupV1, "detect", lambda *a: None)
-
-    def which(self, name: str) -> str | None:
-        key = {"bwrap": "bwrap", "pasta": "pasta", "ip": "pasta"}[name]
-        return f"/usr/bin/{name}" if self.allowed[key] else None
-
-    def attempt(self, argv: list[str]) -> str:
-        if "--proc" in argv and argv[0] == "bwrap":
-            return "" if self.allowed["proc"] else "Operation not permitted"
-        if "--unshare-user" in argv:
-            return "" if self.allowed["userns"] else "no user namespaces"
-        if "--unshare-net" in argv:
-            return "" if self.allowed["privileged"] else "not permitted"
-        return ""
-
-    def run(self, argv: list[str], **kwargs: Any) -> Completed:
-        ok = self.allowed["selftest"]
-        return Completed(0 if ok else 1, b"" if ok else b"python3", b"", False, False)
-
-    def cgroup(self, *args: Any) -> Any:
-        return limits.Rlimits(1024) if self.allowed["cgroup"] else None
 
 
 def test_full_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -126,14 +90,6 @@ def test_privileged_fallback_and_self_test(monkeypatch: pytest.MonkeyPatch) -> N
     Host(monkeypatch, selftest=False)
     with pytest.raises(runtime.CapabilityError, match="self-test"):
         runtime.create_sandbox(runtime.Settings(required_commands=("python3",)))
-
-
-def state(base: Path) -> Path:
-    """What ``create_sandbox`` prepares for a sandbox."""
-    directory = base / "state"
-    directory.mkdir()
-    (directory / "seccomp.bpf").write_bytes(b"filter")
-    return directory
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,7 @@ import pytest
 from playwright.sync_api import Browser, expect
 
 from tests.conftest import PROJECT, add_project, free_port, make_config, serve
-from tests.ui_support import Ui, open_page
+from tests.support.ui import Ui, open_page
 
 pytestmark = pytest.mark.browser
 

@@ -10,8 +10,16 @@ from playwright.sync_api import Page, Route, expect
 
 from fast_sandbox.services import files as files_module
 from tests.conftest import Server, tenant_dir, write
-from tests.test_ui_projects import Start, expect_projects, member, notice, selector, settings, start
-from tests.ui_support import Ui
+from tests.support.ui import Ui
+from tests.support.ui_projects import (
+    Start,
+    expect_projects,
+    member,
+    notice,
+    selector,
+    settings,
+    start,
+)
 
 __all__ = ["start"]
 pytestmark = pytest.mark.browser

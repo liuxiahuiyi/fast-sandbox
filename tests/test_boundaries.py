@@ -18,7 +18,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from tests.conftest import SKILL, Server, free_port, make_config, serve
-from tests.test_tree import Api, pack
+from tests.support.tree import Api, pack
 
 
 @pytest.fixture
@@ -143,7 +143,7 @@ def test_concurrent_uploads_of_one_folder_leave_one_complete_result(server: Serv
 
 
 def test_concurrent_edits_are_not_lost(server: Server) -> None:
-    from tests.test_server import mcp_calls, token
+    from tests.support.server import mcp_calls, token
 
     credential = token(server)
     marks = "".join(f"<{i}>" for i in range(8))

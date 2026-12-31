@@ -15,18 +15,7 @@ from fast_sandbox.adapters.sandbox.process import run
 from fast_sandbox.adapters.sandbox.runtime import Settings, create_sandbox
 from fast_sandbox.adapters.sandbox.seccomp import build_filter
 from fast_sandbox.ports.sandbox import Mounts
-
-MOUNTS = Mounts(
-    tenant_root="/ws/alice",
-    home="/home/svc",
-    shared_root="/srv/shared",
-    skills=(("/srv/skills/pdf", "pdf"),),
-    home_entries=(("/srv/home/.npmrc", ".npmrc"),),
-)
-
-
-def pairs(argv: list[str], flag: str) -> list[tuple[str, str]]:
-    return [(argv[i + 1], argv[i + 2]) for i, value in enumerate(argv) if value == flag]
+from tests.support.sandbox import MOUNTS, pairs
 
 
 def test_mount_order_and_modes() -> None:
