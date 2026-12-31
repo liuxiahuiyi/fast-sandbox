@@ -46,9 +46,12 @@ def token(server: Server, user: str = "alice", scopes: frozenset[str] = ALL_SCOP
     return asyncio.run(create())
 
 
-def mcp_calls(url: str, credential: str, calls: list[tuple[str, dict[str, Any]]]) -> list[Any]:
+def mcp_session(
+    url: str, headers: dict[str, str], calls: list[tuple[str, dict[str, Any]]]
+) -> list[Any]:
+    """One MCP connection: the tools, then the result of each call."""
+
     async def go() -> list[Any]:
-        headers = {"Authorization": f"Bearer {credential}", "X-Project": "demo"}
         async with httpx2.AsyncClient(headers=headers) as http:
             transport = streamable_http_client(f"{url}/mcp", http_client=http)
             async with Client(transport) as client:
@@ -58,6 +61,12 @@ def mcp_calls(url: str, credential: str, calls: list[tuple[str, dict[str, Any]]]
                 return results
 
     return asyncio.run(go())
+
+
+def mcp_calls(url: str, credential: str, calls: list[tuple[str, dict[str, Any]]]) -> list[Any]:
+    """In the project "demo", with a Bearer credential."""
+    headers = {"Authorization": f"Bearer {credential}", "X-Project": "demo"}
+    return mcp_session(url, headers, calls)
 
 
 def session(server: Server, username: str = "alice") -> tuple[httpx.Client, dict[str, str]]:

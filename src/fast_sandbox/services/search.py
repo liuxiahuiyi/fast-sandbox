@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import TypeVar
 
-from fast_sandbox.core.errors import InvalidArgument, NotFound, PathEscape, ReadOnly
+from fast_sandbox.core.errors import InvalidArgument, NotFound, PathEscape, ReadOnly, TooLarge
 from fast_sandbox.core.globbing import Glob
 from fast_sandbox.core.identity import SCOPE_READ, Principal
 from fast_sandbox.core.paths import join, printable, split
@@ -112,13 +112,18 @@ class SearchService:
             matches: list[Match] = []
             skipped: list[Parts] = []
             single = view.stat(base).kind == "file"
+            if single and view.stat(base).size > self.read_max_bytes:
+                raise TooLarge(f"file is larger than {self.read_max_bytes} bytes; use execute")
             files: Iterable[tuple[Parts, Entry]] = (
                 [(base, view.stat(base))] if single else view.walk(base, skipped)
             )
             for parts, entry in files:
                 if time.monotonic() > deadline:
                     return GrepResult(matches, True)
-                if entry.kind != "file" or entry.size > self.read_max_bytes or not selected(parts):
+                if entry.kind != "file" or not selected(parts):
+                    continue
+                if entry.size > self.read_max_bytes:  # not searched, and said so
+                    skipped.append(parts)
                     continue
                 try:
                     with view.open_read(parts) as handle:

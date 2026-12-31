@@ -9,6 +9,7 @@ from starlette.requests import Request
 
 from fast_sandbox.core.errors import PermissionDenied
 from fast_sandbox.core.identity import Principal
+from fast_sandbox.interfaces.bearer import bearer_credential
 from fast_sandbox.interfaces.context import Services
 
 SESSION_COOKIE = "fs_session"
@@ -31,14 +32,13 @@ class Endpoints:
         """A Bearer credential if one is sent, otherwise the browser session."""
         if self.services.anonymous:
             return self.services.anonymous
-        kind, _, credential = request.headers.get("authorization", "").partition(" ")
-        if kind.lower() == "bearer" and credential.strip():
-            return await self.services.bearer.authenticate(credential.strip())
+        if credential := bearer_credential(request.headers.get("authorization", "")):
+            return await self.services.bearer.authenticate(credential)
         return (await self._who(request))[0]
 
     async def _writer(self, request: Request) -> Principal:
         """A state-changing file request. CSRF protection applies to browser sessions only."""
-        if request.headers.get("authorization", "")[:7].lower() == "bearer ":
+        if bearer_credential(request.headers.get("authorization", "")):
             return await self._reader(request)
         return await self._session_writer(request)
 

@@ -32,7 +32,6 @@ from tests.support.server import token
 from tests.support.tree import pack, skill
 
 MB = 1024 * 1024
-HOME = "/api/v1/me"
 
 
 @pytest.fixture

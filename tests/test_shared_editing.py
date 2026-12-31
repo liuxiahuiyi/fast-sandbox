@@ -16,8 +16,16 @@ import pytest
 
 from fast_sandbox.core import errors
 from fast_sandbox.core.identity import ALL_SCOPES, SCOPE_READ, SCOPE_WRITE, Principal
-from tests.conftest import SKILL, Server, free_port, make_config, project_dir, serve, write
-from tests.support.projects import User, mcp
+from tests.conftest import SKILL, Server, free_port, make_config, serve, write
+from tests.support.projects import User, administrator_of_alpha, mcp, shared_of
+
+shared = shared_of
+
+
+@pytest.fixture
+def boss(server: Server) -> User:
+    return administrator_of_alpha(server)
+
 
 MB = 1024 * 1024
 
@@ -27,18 +35,6 @@ def server(tmp_path: Path) -> Iterator[Server]:
     auth: dict[str, object] = {"admins": ["root"]}
     limits: dict[str, object] = {"read_mb": 1, "shared_mb": 2}
     yield from serve(make_config(tmp_path, free_port(), auth=auth, limits=limits), tmp_path)
-
-
-@pytest.fixture
-def boss(server: Server) -> User:
-    """The administrator of the project "alpha", not of the system."""
-    user = User(server, "boss")
-    user.owns("alpha")
-    return user
-
-
-def shared(server: Server, *parts: str) -> Path:
-    return project_dir(server.base, "alpha").joinpath(*parts)
 
 
 def shared_home(server: Server, *parts: str) -> Path:

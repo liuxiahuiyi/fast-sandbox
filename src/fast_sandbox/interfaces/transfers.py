@@ -1,4 +1,4 @@
-"""Sending a file, or a folder as a zip archive: shared by the web API and MCP transfers."""
+"""Sending and storing files and folders: shared by the web API and MCP transfers."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from fast_sandbox.core.identity import Principal
 from fast_sandbox.interfaces.context import Services
 from fast_sandbox.services.audit import audited
 from fast_sandbox.services.packing import Packed
+from fast_sandbox.services.tree import Uploaded
 
 
 def stream(handle: IO[bytes]) -> Iterator[bytes]:
@@ -57,3 +58,20 @@ async def download_response(services: Services, who: Principal, path: str) -> Re
         media_type=mimetypes.guess_type(entry.name)[0] or "application/octet-stream",
         headers=attachment(entry.name),
     )
+
+
+async def store_folder(
+    services: Services,
+    who: Principal,
+    scope: str,
+    path: str,
+    source: IO[bytes],
+    *,
+    name: str | None = None,
+) -> Uploaded:
+    """Store a folder that arrived as a zip archive, and record it."""
+    args = {"scope": scope, "path": path}
+    async with audited(services.audit, who, "upload_tree", args) as record:
+        done = await services.tree.upload(who, scope, path, source, name=name)
+        record.update(result=done.path, files=done.files, bytes=done.size, sha256=done.sha256)
+    return done

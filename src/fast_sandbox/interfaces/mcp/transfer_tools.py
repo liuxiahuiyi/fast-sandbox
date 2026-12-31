@@ -16,6 +16,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from fast_sandbox.core.errors import InvalidArgument
 from fast_sandbox.core.identity import SCOPE_WRITE, Principal
 from fast_sandbox.core.paths import join, printable, split
+from fast_sandbox.interfaces.bearer import bearer_credential
 from fast_sandbox.interfaces.context import Services
 from fast_sandbox.interfaces.mcp.common import READ, WRITE, call
 from fast_sandbox.interfaces.mcp.transfer import TRANSFER
@@ -57,7 +58,7 @@ def _ticket(
     request = ctx.request_context.request
     assert request is not None  # noqa: S101 - tools are only served over HTTP
     header = request.headers.get("authorization", "")
-    credential = None if who.channel == "anonymous" else header.partition(" ")[2].strip()
+    credential = None if who.channel == "anonymous" else bearer_credential(header)
     transfer = Transfer(action, who.tenant, who.project, who.project_id, credential, path, name)
     return services.tickets.issue(transfer)
 
@@ -65,7 +66,8 @@ def _ticket(
 def _curl(services: Services, ticket: str, project: str, **query: str) -> str:
     """``curl`` up to the URL: a POST on the MCP address with the headers of an MCP request."""
     url = f"{services.public_url}/mcp?{urlencode({TRANSFER: query.pop('action'), **query})}"
-    words = ["curl", "-sS", "-X", "POST"]
+    # -g: brackets and braces in a file name are not patterns to curl.
+    words = ["curl", "-g", "-sS", "-X", "POST"]
     for header in (f"Authorization: Bearer {ticket}", f"X-Project: {project}"):
         words += ["-H", quote(header)]
     return " ".join([*words, quote(url)])
@@ -74,18 +76,20 @@ def _curl(services: Services, ticket: str, project: str, **query: str) -> str:
 def upload_command(curl_file: str, curl_folder: str, source: str) -> str:
     name = _name(source)
     item = quote("./" + name)
-    newline = quote("*\n*")
+    # A line break ends a name in the list given to zip, which also drops a carriage return.
+    newline, carriage = quote("*\n*"), quote("*\r*")
     # A folder is packed completely before anything is sent: it replaces the remote one as a
     # whole, so an archive that misses files must never leave this machine.
     return f"""(
 set -eu
+unset CDPATH
 src={_local(source)}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if [ -d "$src" ]; then
   command -v zip >/dev/null || {{ echo "zip is not installed" >&2; exit 1; }}
   cd -- "$(dirname -- "$src")"
-  [ -z "$(find -H {item} -name {newline})" ] ||
+  [ -z "$(find -H {item} \\( -name {newline} -o -name {carriage} \\))" ] ||
     {{ echo "a name contains a line break; rename it first" >&2; exit 1; }}
   find -H {item} \\( -type d -o -type f \\) -print > "$work/list"
   zip -q -X "$work/upload.zip" -@ < "$work/list" ||
@@ -111,10 +115,15 @@ def download_command(curl: str, name: str, destination: str, *, folder: bool) ->
         else ""
     )
     # Unpacked aside and moved into place, so a failure leaves nothing half there.
+    # Checked again just before moving: something may have appeared during the transfer.
+    taken = (
+        '[ ! -e "$target" ] || { echo "$target exists already; move it away first" >&2; exit 1; }'
+    )
     finish = (
-        f'unzip -q "$work/answer" -d "$work/unpacked"\nmv "$work/unpacked/"{quote(name)} "$target"'
+        f'unzip -q "$work/answer" -d "$work/unpacked"\n{taken}\n'
+        f'mv "$work/unpacked/"{quote(name)} "$target"'
         if folder
-        else 'chmod 644 "$work/answer"\nmv "$work/answer" "$target"'
+        else f'chmod 644 "$work/answer"\n{taken}\nmv "$work/answer" "$target"'
     )
     return f"""(
 set -eu

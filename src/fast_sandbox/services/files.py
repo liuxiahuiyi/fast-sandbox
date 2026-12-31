@@ -209,8 +209,8 @@ class FileService:
             if skill:
                 _require_skill(view, skill)
             location = view.location(target)
-            self.workspace.usage.require_room(who, view, target.source, 0)
-            missing = _missing(location.tree, location.parts)
+            missing = _missing(location.tree, location.parts)  # all the folders it will make
+            self.workspace.usage.require_room(who, view, target.source, 0, missing)
             try:
                 location.tree.mkdir(location.parts, parents=parents)
             except BaseException:  # some of the parents may have been made

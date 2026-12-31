@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 
-from tests.conftest import Server, free_port, make_config, serve
+from tests.conftest import Server
 from tests.support.projects import Held, User
 
 
@@ -40,8 +38,3 @@ def test_an_aborted_request_is_not_logged_as_an_error(
     finally:
         log.removeHandler(caplog.handler)
     assert user.get("projects/demo/list", path="/").status_code == 200
-
-
-@pytest.fixture
-def server(tmp_path: Path) -> Iterator[Server]:
-    yield from serve(make_config(tmp_path, free_port()), tmp_path)

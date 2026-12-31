@@ -18,18 +18,15 @@ from fast_sandbox.services import files as files_module
 from fast_sandbox.services import search as search_module
 from tests.conftest import (
     Server,
-    free_port,
     make_config,
-    serve,
 )
-from tests.support.files import ALICE, build, own
+from tests.support.files import ALICE, build, own, search_of
 from tests.support.projects import User
 
 
 @pytest.fixture
-def server(tmp_path: Path) -> Iterator[Server]:
-    config = make_config(tmp_path, free_port(), auth={"admins": ["root"]})
-    yield from serve(config, tmp_path)
+def server(root_server: Server) -> Server:
+    return root_server
 
 
 def test_the_number_of_files_and_folders_is_limited(tmp_path: Path) -> None:
@@ -272,5 +269,59 @@ def test_folders_left_by_a_failed_write_are_counted(tmp_path: Path) -> None:
         files.workspace.usage.max_files = before + 5  # the five folders the failed write left
         with pytest.raises(errors.QuotaExceeded, match="files and folders"):
             await files.write(ALICE, "/new", [b""])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("room", "levels", "fits"), [(3, 3, True), (3, 4, False), (1, 100, False)])
+def test_all_folders_made_at_once_count(tmp_path: Path, room: int, levels: int, fits: bool) -> None:
+    files = build(tmp_path)
+
+    async def scenario() -> None:
+        await files.write(ALICE, "/seed", [b"x"])
+        _, before = files.workspace.view("demo", "alice").own.usage()
+        files.workspace.usage.max_files = before + room
+        files.workspace.usage.invalidate("alice")
+        path = "/" + "/".join(f"d{i}" for i in range(levels))
+        if fits:
+            await files.mkdir(ALICE, path, parents=True)
+        else:
+            with pytest.raises(errors.QuotaExceeded):
+                await files.mkdir(ALICE, path, parents=True)
+        _, after = files.workspace.view("demo", "alice").own.usage()
+        assert after == before + (levels if fits else 0)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("path", ["/big.log", "/"])
+def test_a_file_too_large_to_search_is_not_silently_skipped(tmp_path: Path, path: str) -> None:
+    files = build(tmp_path)
+    files.read_max_bytes = 100
+
+    async def scenario() -> None:
+        await files.write(ALICE, "/small", [b"NEEDLE"])
+        await files.write(ALICE, "/big.log", [b"x" * 100 + b"NEEDLE"])
+        search = search_of(files)
+        if path == "/big.log":
+            with pytest.raises(errors.TooLarge, match="use execute"):
+                await search.grep(ALICE, "NEEDLE", path)
+        else:
+            result = await search.grep(ALICE, "NEEDLE", path)
+            assert result.truncated and "/small" in [m.path for m in result.matches]
+            narrowed = await search.grep(ALICE, "NEEDLE", path, glob="small")
+            assert not narrowed.truncated  # nothing selected was left out
+
+    asyncio.run(scenario())
+
+
+def test_a_file_of_exactly_the_limit_is_searched(tmp_path: Path) -> None:
+    files = build(tmp_path)
+    files.read_max_bytes = 6
+
+    async def scenario() -> None:
+        await files.write(ALICE, "/f", [b"NEEDLE"])
+        result = await search_of(files).grep(ALICE, "NEEDLE", "/f")
+        assert len(result.matches) == 1 and not result.truncated
 
     asyncio.run(scenario())

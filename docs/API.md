@@ -203,10 +203,12 @@ curl -X POST "$URL/api/v1/projects/demo/tree?path=/skills" -H "Authorization: Be
   unchanged. Missing parents are created.
 - If a running command creates the name again while the folder is being replaced, the upload returns
   `409` and the previous folder is kept as `<name>.original-<id>`.
-- `.git/`, `__MACOSX/` and `.DS_Store` are skipped. Symbolic links, absolute paths and `..`
+- `__MACOSX/` and `.DS_Store` are skipped; `.git/` is kept, so that replacing a repository does not
+  lose its history. Symbolic links, absolute paths and `..`
   are refused.
 - The archive and the unpacked content are each limited to `limits.upload_mb`, with at most
-  2000 entries.
+  20,000 entries. An upload that stops arriving for 60 seconds is given up, and at most four of your
+  folder uploads run at a time; more wait their turn.
 - Below `/skills` the Agent Skills rules apply; `scripts/` files become executable.
 
 Returns `201` with `path`, `files` and `size`.

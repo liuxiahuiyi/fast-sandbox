@@ -13,8 +13,17 @@ import pytest
 
 from fast_sandbox.core import errors
 from fast_sandbox.core.identity import ALL_SCOPES, SCOPE_READ, SCOPE_WRITE, Principal
-from tests.conftest import SKILL, Server, free_port, home_dir, make_config, project_dir, serve
-from tests.support.projects import User
+from fast_sandbox.interfaces.bearer import bearer_credential
+from tests.conftest import SKILL, Server, free_port, home_dir, make_config, serve
+from tests.support.projects import User, administrator_of_alpha, shared_of
+
+shared = shared_of
+
+
+@pytest.fixture
+def boss(server: Server) -> User:
+    return administrator_of_alpha(server)
+
 
 MB = 1024 * 1024
 
@@ -42,18 +51,6 @@ def send(
     return user.send(
         "POST", f"projects/{project}/upload", params=params, files={"file": (name, content)}
     )
-
-
-@pytest.fixture
-def boss(server: Server) -> User:
-    """The administrator of the project "alpha", not of the system."""
-    user = User(server, "boss")
-    user.owns("alpha")
-    return user
-
-
-def shared(server: Server, *parts: str) -> Path:
-    return project_dir(server.base, "alpha").joinpath(*parts)
 
 
 @pytest.mark.parametrize("name", ["boss", "root"])
@@ -202,3 +199,30 @@ def test_the_rights_are_those_of_the_moment(server: Server, boss: User) -> None:
 
     asyncio.run(scenario())
     assert not shared(server, "shared", "late").exists()
+
+
+@pytest.mark.parametrize("header", [b"Bearer", b"Bearer \xa0"])
+def test_an_empty_bearer_header_does_not_skip_the_csrf_check(
+    server: Server, boss: User, header: bytes
+) -> None:
+    """It is not a credential, so the request is one of the browser session."""
+    url = f"{server.url}/api/v1/projects/alpha/dirs"
+    refused = boss.http.post(url, json={"path": "/x"}, headers={b"Authorization": header})
+    assert refused.status_code == 403, refused.text
+    assert not (shared(server, "tenants") / "boss" / "x").exists()
+
+
+@pytest.mark.parametrize(
+    ("header", "credential"),
+    [
+        ("Bearer abc", "abc"),
+        ("bearer  abc ", "abc"),
+        ("Bearer ", None),
+        ("Bearer", None),
+        ("Bearer \xa0", None),
+        ("Basic abc", None),
+        ("", None),
+    ],
+)
+def test_one_rule_reads_the_authorization_header(header: str, credential: str | None) -> None:
+    assert bearer_credential(header) == credential

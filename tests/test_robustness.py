@@ -31,13 +31,12 @@ from fast_sandbox.core.errors import (
     ReadOnly,
     TooLarge,
 )
-from fast_sandbox.core.identity import ALL_SCOPES, SCOPE_READ, Principal
+from fast_sandbox.core.identity import SCOPE_READ
 from fast_sandbox.core.paths import TEMP_PREFIX
 from fast_sandbox.services import archive
 from tests.conftest import Server, free_port, make_config, serve, write
-from tests.support.files import search_of
+from tests.support.files import ALICE, search_of
 
-ALICE = Principal("alice", "alice", ALL_SCOPES, "ui", project="demo")
 needs_permissions = pytest.mark.skipif(os.getuid() == 0, reason="root ignores file permissions")
 
 
@@ -360,14 +359,14 @@ def zipped_folder(ignored: int, content: bytes = b"1", comment: bytes = b"") -> 
     packed = io.BytesIO()
     with zipfile.ZipFile(packed, "w") as zipped:
         for number in range(ignored):  # ignored entries do not count towards the entry limit
-            zipped.writestr(f"top/.git/{number:0100}", "")
+            zipped.writestr(f"top/__MACOSX/{number:0100}", "")
         zipped.writestr("top/a", content)
         zipped.comment = comment
     packed.seek(0)
     return packed
 
 
-@pytest.mark.parametrize("entries", [20_000, 70_000])  # the second needs zip64 records
+@pytest.mark.parametrize("entries", [30_000, 70_000])  # the second needs zip64 records
 def test_huge_zip_directory_is_refused_before_it_is_parsed(
     monkeypatch: pytest.MonkeyPatch, entries: int
 ) -> None:
@@ -380,7 +379,7 @@ def test_huge_zip_directory_is_refused_before_it_is_parsed(
 def test_archives_within_the_directory_limit_are_read() -> None:
     # A directory just below the limit, the longest comment, and content far above the limit.
     content = os.urandom(3 * archive.MAX_DIRECTORY_BYTES)
-    size = archive.MAX_DIRECTORY_BYTES // 160
+    size = archive.MAX_DIRECTORY_BYTES // 170
     result = archive.read_zip(zipped_folder(size, content, b"c" * 65535), len(content))
     assert result.name == "top" and result.size == len(content)
     result.close()

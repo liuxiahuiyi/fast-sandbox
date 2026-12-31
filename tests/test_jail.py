@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
-import json
 import os
 import socket
 from collections.abc import Iterator
@@ -18,7 +17,7 @@ import pytest
 from fast_sandbox.adapters.filesystem import jail
 from fast_sandbox.app import create_application
 from fast_sandbox.core import errors
-from tests.conftest import Server, free_port, make_config, serve
+from tests.conftest import make_config
 from tests.support.files import ALICE, build, own
 
 
@@ -31,13 +30,6 @@ def test_moving_onto_something_is_refused(tmp_path: Path) -> None:
     assert (tmp_path / "to").read_text() == "old"
     tree.move(("from",), ("elsewhere",))
     assert (tmp_path / "elsewhere").read_text() == "new"
-
-
-def call(arguments: dict[str, Any], tool: str = "ls") -> bytes:
-    params = {"name": tool, "arguments": arguments}
-    return json.dumps(
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
-    ).encode()
 
 
 def test_removing_a_folder_that_is_being_written_into(
@@ -202,11 +194,6 @@ def test_a_file_that_becomes_a_socket_while_opened(
     monkeypatch.setattr(os, "open", raced)
     with pytest.raises(expected):
         jail.LocalTree(str(tmp_path)).open_read(("f",))
-
-
-@pytest.fixture
-def server(tmp_path: Path) -> Iterator[Server]:
-    yield from serve(make_config(tmp_path, free_port()), tmp_path)
 
 
 @pytest.mark.parametrize(

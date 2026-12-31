@@ -125,7 +125,10 @@ def test_the_command_goes_to_the_mcp_address_with_a_one_time_credential(server: 
 
 
 @needs_tools
-@pytest.mark.parametrize("name", ["a.txt", "空 格 & 'quote' $x.bin", "-dash", ".hidden"])
+@pytest.mark.parametrize(
+    "name",
+    ["a.txt", "空 格 & 'quote' $x.bin", "-dash", ".hidden", "[id].tsx", "{a,b}.txt", "x]y[.txt"],
+)
 def test_a_file_goes_up_and_comes_down(server: Server, local: Path, name: str) -> None:
     auth = headers(server)
     content = os.urandom(100_000)
@@ -649,3 +652,82 @@ def test_a_ticket_without_a_credential_needs_disabled_authentication(server: Ser
     secret = service.issue(tickets.Transfer("download", "alice", "demo", 0, None, "/shared"))
     auth = {"Authorization": f"Bearer {secret}", "X-Project": "demo"}
     assert post(server, auth, DOWNLOAD).status_code == 401
+
+
+# -- names and settings of the local machine that changed what was sent --------------------
+
+
+@needs_tools
+def test_a_name_that_looks_like_a_range_sends_that_file(server: Server, local: Path) -> None:
+    auth = headers(server)
+    for name, content in (("a1.txt", "ONE"), ("a2.txt", "TWO"), ("a[1-2].txt", "BRACKETS")):
+        (local / name).write_text(content)
+    done(run(command(server, auth, "upload", "a[1-2].txt", "/in"), local))
+    assert [p.name for p in remote(server, "in").iterdir()] == ["a[1-2].txt"]
+    assert remote(server, "in", "a[1-2].txt").read_text() == "BRACKETS"
+
+
+@needs_tools
+def test_cdpath_does_not_send_another_folder(server: Server, local: Path) -> None:
+    auth = headers(server)
+    write(local / "sub" / "proj" / "mine", "x")
+    write(local / "other" / "sub" / "proj" / "WRONG", "x")
+    script = command(server, auth, "upload", "sub/proj", "/in")
+    done(run(script, local, CDPATH=str(local / "other")))
+    assert [p.name for p in remote(server, "in", "proj").iterdir()] == ["mine"]
+
+
+@needs_tools
+@pytest.mark.parametrize("name", ["Icon\r", "a\rb", "a\nb"])
+def test_names_zip_cannot_list_are_refused(server: Server, local: Path, name: str) -> None:
+    auth = headers(server)
+    write(local / "box" / "kept", "x")
+    write(local / "box" / name, "x")
+    refused(run(command(server, auth, "upload", "box", "/"), local), "line break")
+    assert not remote(server, "box").exists()
+
+
+@needs_tools
+@pytest.mark.parametrize("folder", [False, True])
+def test_what_appears_during_a_download_is_not_overwritten(
+    server: Server, local: Path, folder: bool
+) -> None:
+    auth = headers(server)
+    source = "/shared/docs" if folder else "/shared/docs/guide.txt"
+    name = "docs" if folder else "guide.txt"
+    # A curl that creates the target while "downloading", before running the real one.
+    tools = local.parent / "racing"
+    tools.mkdir()
+    appear = local / "out" / name
+    make = f"mkdir -p '{appear}'" if folder else f"echo mine > '{appear}'"
+    (tools / "curl").write_text(f'#!/bin/sh\n{make}\nexec {shutil.which("curl")} "$@"\n')
+    (tools / "curl").chmod(0o755)
+    script = command(server, auth, "download", source, "out")
+    refused(run(script, local, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}"), "exists already")
+    if folder:
+        assert list(appear.iterdir()) == []
+    else:
+        assert appear.read_text() == "mine\n"
+    assert [p.name for p in (local / "out").iterdir()] == [name]
+
+
+# -- repositories ----------------------------------------------------------------------
+
+
+@needs_tools
+def test_a_repository_keeps_its_history_through_download_and_upload(
+    server: Server, local: Path
+) -> None:
+    auth = headers(server)
+    head = remote(server, "repo", ".git", "HEAD")
+    write(local / "repo" / ".git" / "HEAD", "ref: refs/heads/main\n")
+    write(local / "repo" / ".git" / "objects" / "ab" / "cdef", "object")
+    write(local / "repo" / "code.py", "v1")
+    done(run(command(server, auth, "upload", "repo", "/"), local))
+    assert head.read_text() == "ref: refs/heads/main\n"
+    done(run(command(server, auth, "download", "/repo", "work"), local))
+    (local / "work" / "repo" / "code.py").write_text("v2")
+    done(run(command(server, auth, "upload", "work/repo", "/"), local))
+    assert head.read_text() == "ref: refs/heads/main\n"
+    assert remote(server, "repo", ".git", "objects", "ab", "cdef").read_text() == "object"
+    assert remote(server, "repo", "code.py").read_text() == "v2"

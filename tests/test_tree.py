@@ -32,15 +32,23 @@ def server(tmp_path: Path) -> Iterator[Server]:
 def test_folder_becomes_a_subdirectory_and_is_replaced_as_a_whole(server: Server) -> None:
     api = Api(server)
     first = pack(
-        {"proj/a.txt": "1", "proj/sub/b.txt": "2", "proj/.git/x": "", "__MACOSX/y": ""},
+        {
+            "proj/a.txt": "1",
+            "proj/sub/b.txt": "2",
+            "proj/.git/x": "",
+            "__MACOSX/y": "",
+            "proj/.DS_Store": "",
+        },
         {"proj/a.txt": 0o100755},
     )
     response = api.upload("/work", first)
     assert response.status_code == 201, response.text
-    assert response.json() == {"path": "/work/proj", "files": 2, "size": 2}
+    assert response.json() == {"path": "/work/proj", "files": 3, "size": 2}
     root = server.base / "workspace" / "demo" / "tenants" / "alice" / "work"
     assert (root / "proj" / "sub" / "b.txt").read_text() == "2"
-    assert os.access(root / "proj" / "a.txt", os.X_OK) and not (root / "proj" / ".git").exists()
+    assert os.access(root / "proj" / "a.txt", os.X_OK)
+    # A repository keeps its history; only what macOS adds on its own is left out.
+    assert sorted(p.name for p in (root / "proj").iterdir()) == [".git", "a.txt", "sub"]
     (root / "sibling").write_text("kept")
     assert api.upload("/work", pack({"proj/c.txt": "3"})).status_code == 201
     assert sorted(p.name for p in (root / "proj").iterdir()) == ["c.txt"]

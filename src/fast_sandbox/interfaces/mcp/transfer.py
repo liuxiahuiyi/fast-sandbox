@@ -9,9 +9,6 @@ and rules as any other request of theirs.
 
 from __future__ import annotations
 
-import asyncio
-import tempfile
-
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import Receive, Scope, Send
@@ -19,18 +16,17 @@ from starlette.types import Receive, Scope, Send
 from fast_sandbox.core.errors import (
     InvalidArgument,
     NotFound,
-    TooLarge,
     Unauthenticated,
 )
 from fast_sandbox.core.identity import SCOPE_WRITE, Principal
 from fast_sandbox.core.paths import normalize_name
+from fast_sandbox.interfaces.bearer import bearer_credential
 from fast_sandbox.interfaces.context import Services
-from fast_sandbox.interfaces.downloads import download_response
+from fast_sandbox.interfaces.transfers import download_response, store_folder
 from fast_sandbox.services.audit import audited
 from fast_sandbox.services.tickets import Transfer
 
 TRANSFER = "transfer"  # the query parameter that makes a request on /mcp a transfer
-_MEMORY_BYTES = 8 * 1024 * 1024  # larger uploads go to disk
 
 
 async def handle_transfer(services: Services, scope: Scope, receive: Receive, send: Send) -> None:
@@ -60,10 +56,10 @@ async def _caller(services: Services, ticket: Transfer) -> Principal:
 async def _respond(services: Services, request: Request) -> Response:
     if request.method != "POST":
         return Response(status_code=405, headers={"Allow": "POST"})
-    kind, _, secret = request.headers.get("authorization", "").partition(" ")
-    if kind.lower() != "bearer" or not secret.strip():
+    secret = bearer_credential(request.headers.get("authorization", ""))
+    if secret is None:
         raise Unauthenticated("a Bearer credential is required")
-    ticket = services.tickets.redeem(secret.strip())
+    ticket = services.tickets.redeem(secret)
     who = await _caller(services, ticket)
     query = request.query_params
     if query[TRANSFER] != ticket.action:
@@ -87,25 +83,10 @@ async def _upload(
     limit = services.upload_max_bytes
     directory = ticket.path
     target = f"{directory.rstrip('/')}/{normalize_name(ticket.name)}"
-    with tempfile.SpooledTemporaryFile(max_size=_MEMORY_BYTES) as spool:
-        size = 0
-        async for chunk in request.stream():
-            size += len(chunk)
-            if size > limit:
-                raise TooLarge(f"upload at most {limit} bytes")
-            await asyncio.to_thread(spool.write, chunk)
-        spool.seek(0)
-        answer: dict[str, object]
+    async with services.uploads.receive(who, request, limit) as spool:
         if folder:
-            args = {"scope": "personal", "path": directory}
-            async with audited(services.audit, who, "upload_tree", args) as record:
-                done = await services.tree.upload(
-                    who, "personal", directory, spool, name=ticket.name
-                )
-                record.update(
-                    result=done.path, files=done.files, bytes=done.size, sha256=done.sha256
-                )
-            answer = {"path": done.path, "files": done.files, "size": done.size}
+            done = await store_folder(services, who, "personal", directory, spool, name=ticket.name)
+            answer: dict[str, object] = {"path": done.path, "files": done.files, "size": done.size}
         else:
             args = {"path": target, "scope": "personal"}
             async with audited(services.audit, who, "upload", args) as record:

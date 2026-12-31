@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from fast_sandbox.core.errors import Unauthenticated
 from fast_sandbox.core.identity import Principal
+from fast_sandbox.interfaces.bearer import bearer_credential
 from fast_sandbox.interfaces.context import Services
 from fast_sandbox.interfaces.web.guard import SESSION_COOKIE, Endpoints
 from fast_sandbox.ports.identity import RedirectIdentityProvider
@@ -37,7 +38,7 @@ class SessionEndpoints(Endpoints):
 
     async def me(self, request: Request) -> Response:
         provider = self.services.provider
-        if request.headers.get("authorization", "")[:7].lower() == "bearer ":
+        if bearer_credential(request.headers.get("authorization", "")):
             return JSONResponse(self._profile(await self._reader(request), ""))
         username = None
         try:

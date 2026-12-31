@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from fast_sandbox.core.identity import Principal
+from fast_sandbox.interfaces.receiving import Uploads
 from fast_sandbox.ports.audit import AuditSink
 from fast_sandbox.ports.identity import IdentityProvider
 from fast_sandbox.services.authentication import BearerAuthenticator, SessionService, TokenService
@@ -24,6 +25,7 @@ class Services:
     tree: TreeService
     packing: PackService
     tickets: TicketService
+    uploads: Uploads
     execution: ExecutionService
     projects: ProjectService
     bearer: BearerAuthenticator

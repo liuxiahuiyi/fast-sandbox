@@ -157,6 +157,13 @@ def server(tmp_path: Path) -> Iterator[Server]:
     yield from serve(make_config(tmp_path, free_port()), tmp_path)
 
 
+@pytest.fixture
+def root_server(tmp_path: Path) -> Iterator[Server]:
+    """A server where "root" is a system administrator."""
+    config = make_config(tmp_path, free_port(), auth={"admins": ["root"]})
+    yield from serve(config, tmp_path)
+
+
 @pytest.fixture(scope="module")
 def browser() -> Iterator[Browser]:
     """Google Chrome. Tests are skipped without it unless REQUIRE_BROWSER=1 (set in CI)."""

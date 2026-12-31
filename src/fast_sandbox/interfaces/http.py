@@ -14,6 +14,7 @@ from fast_sandbox.core.errors import (
     Unauthenticated,
 )
 from fast_sandbox.core.identity import ALL_SCOPES, Principal
+from fast_sandbox.interfaces.bearer import bearer_credential
 from fast_sandbox.interfaces.context import Services
 from fast_sandbox.interfaces.mcp.bodies import Bodies
 from fast_sandbox.interfaces.mcp.common import PRINCIPAL_KEY
@@ -133,11 +134,10 @@ class Gateway:
                     return
         elif scope["path"].rstrip("/") == "/mcp":
             header = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
-            kind, _, credential = header.partition(" ")
             try:
-                if kind.lower() != "bearer" or not credential.strip():
+                if not (credential := bearer_credential(header)):
                     raise Unauthenticated("a Bearer credential is required")
-                who = await self.services.bearer.authenticate(credential.strip())
+                who = await self.services.bearer.authenticate(credential)
                 scope[PRINCIPAL_KEY] = await self._in_project(scope, who)
             except SandboxError as error:
                 await error_response(error, self.challenge)(scope, receive, send_secured)

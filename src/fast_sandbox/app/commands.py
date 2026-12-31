@@ -7,7 +7,6 @@ from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from fast_sandbox.adapters.audit.jsonl import JsonlAudit
 from fast_sandbox.adapters.filesystem.jail import LocalTree
 from fast_sandbox.adapters.storage.sql import (
     SqlPlaceholders,
@@ -16,7 +15,7 @@ from fast_sandbox.adapters.storage.sql import (
     create_database,
     create_tables,
 )
-from fast_sandbox.app.storage import open_layout, prepare_directories
+from fast_sandbox.app.storage import open_audit, open_layout, prepare_directories
 from fast_sandbox.config import Config
 from fast_sandbox.core.identity import ALL_SCOPES, Principal, tenant_for
 from fast_sandbox.services.audit import audited
@@ -41,7 +40,7 @@ def create_project(config: Config, user: str, name: str, *, auto_join: bool) -> 
         prepare_directories(config)
         create_tables(config.database.path)
         engine = create_database(config.database.path)
-        audit = JsonlAudit(config.audit.path, config.audit.max_mb * 1024 * 1024, config.audit.keep)
+        audit = open_audit(config)
         repository = SqlProjects(engine)
         projects = ProjectService(
             repository,

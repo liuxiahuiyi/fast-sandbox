@@ -6,6 +6,7 @@ import logging
 import os
 import pwd
 
+from fast_sandbox.adapters.audit.jsonl import JsonlAudit
 from fast_sandbox.adapters.filesystem.jail import LocalTree
 from fast_sandbox.config import Config, ConfigError
 from fast_sandbox.core.paths import split
@@ -17,6 +18,11 @@ log = logging.getLogger(__name__)
 def service_home() -> str:
     """HOME of the user running the service; the sandbox uses the same path."""
     return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def open_audit(config: Config) -> JsonlAudit:
+    audit = config.audit
+    return JsonlAudit(audit.path, audit.max_mb * 1024 * 1024, audit.keep)
 
 
 def prepare_directories(config: Config) -> None:

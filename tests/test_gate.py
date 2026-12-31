@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -14,7 +13,7 @@ import pytest
 from fast_sandbox.core import errors
 from fast_sandbox.core.identity import ALL_SCOPES, Principal
 from fast_sandbox.services.gate import ProjectGate
-from tests.conftest import Server, free_port, make_config, project_dir, serve
+from tests.conftest import Server, project_dir
 from tests.support.execution import Harness
 from tests.support.files import ALICE
 from tests.support.projects import Held, User, members
@@ -22,9 +21,8 @@ from tests.support.tree import pack, skill
 
 
 @pytest.fixture
-def server(tmp_path: Path) -> Iterator[Server]:
-    config = make_config(tmp_path, free_port(), auth={"admins": ["root"]})
-    yield from serve(config, tmp_path)
+def server(root_server: Server) -> Server:
+    return root_server
 
 
 def member_body(role: str) -> bytes:

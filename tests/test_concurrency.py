@@ -6,7 +6,6 @@ import asyncio
 import io
 import threading
 import time
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -22,10 +21,8 @@ from fast_sandbox.services.view import TenantView
 from tests.conftest import (
     Server,
     add_project,
-    free_port,
     make_config,
     project_dir,
-    serve,
     write,
 )
 from tests.support.files import ALICE, BOB, build, search_of
@@ -33,9 +30,8 @@ from tests.support.tree import pack
 
 
 @pytest.fixture
-def server(tmp_path: Path) -> Iterator[Server]:
-    config = make_config(tmp_path, free_port(), auth={"admins": ["root"]})
-    yield from serve(config, tmp_path)
+def server(root_server: Server) -> Server:
+    return root_server
 
 
 def test_deletions_wait_only_for_the_same_shared_content(server: Server) -> None:

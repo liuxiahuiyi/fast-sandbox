@@ -19,10 +19,11 @@ from fast_sandbox.adapters.storage.sql import (
     create_tables,
 )
 from fast_sandbox.app.identity import anonymous_principal, identity_provider, platform_verifier
-from fast_sandbox.app.storage import open_layout, prepare_directories
+from fast_sandbox.app.storage import open_audit, open_layout, prepare_directories
 from fast_sandbox.config import Config
 from fast_sandbox.interfaces.asgi import build_app
 from fast_sandbox.interfaces.context import Services
+from fast_sandbox.interfaces.receiving import Uploads
 from fast_sandbox.services.authentication import BearerAuthenticator, SessionService, TokenService
 from fast_sandbox.services.execution import ExecutionService
 from fast_sandbox.services.files import FileService
@@ -57,7 +58,7 @@ def create_application(config: Config) -> Application:
     remove_stale_uploads((config.tenancy.workspace_root, config.tenancy.tenant_home_root))
     create_tables(config.database.path)
     engine = create_database(config.database.path)
-    audit = JsonlAudit(config.audit.path, config.audit.max_mb * 1024 * 1024, config.audit.keep)
+    audit = open_audit(config)
 
     limits = config.limits
     layout = open_layout(config)
@@ -112,6 +113,7 @@ def create_application(config: Config) -> Application:
         ),
         packing=PackService(workspace, max_bytes=limits.upload_mb * mb),
         tickets=TicketService(),
+        uploads=Uploads(),
         execution=execution,
         projects=ProjectService(
             projects,

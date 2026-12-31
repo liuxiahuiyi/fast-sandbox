@@ -24,15 +24,10 @@ from fast_sandbox.core.identity import SCOPE_READ, SCOPE_WRITE
 from fast_sandbox.services import packing
 from fast_sandbox.services.view import TenantView
 from tests.conftest import Server, free_port, make_config, project_dir, serve
-from tests.support.files import ALICE, build
+from tests.support.files import ALICE, BOB, build, own
 from tests.support.projects import Held, User
 
-BOB = replace(ALICE, tenant="bob", username="bob")
 MB = 1024 * 1024
-
-
-def own(base: Path, tenant: str = "alice") -> Path:
-    return project_dir(base) / "tenants" / tenant
 
 
 def service(base: Path, max_bytes: int = 10 * MB) -> Any:

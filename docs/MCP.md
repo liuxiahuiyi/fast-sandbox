@@ -136,7 +136,8 @@ System directories are visible inside `execute` only.
 `stderr` are each cut at 1 MiB. A timeout gives `exit_code` 124. Without bubblewrap on the
 server it fails with `EXEC_FAILED`. A command is
 cancelled when its client disconnects. `glob` and `grep` skip directories that cannot be read and
-report the result as truncated.
+report the result as truncated. `grep` does not search files larger than `limits.read_mb`: the
+result is then marked truncated, and naming such a file gives `TOO_LARGE`; use `execute`.
 
 ## Moving files
 
@@ -157,11 +158,12 @@ destination directory, and may be a file or a folder.
   not affect other users. Change it on the web page or with the [HTTP API](API.md).
 - A file of the same name is overwritten, and a folder of the same name is replaced as a whole:
   what it held before and you did not upload is gone. Symbolic links in an uploaded folder are left
-  out; `.git/`, `__MACOSX/` and `.DS_Store` are skipped by the server. If any file cannot be read,
+  out; `__MACOSX/` and `.DS_Store` are skipped by the server, `.git/` is kept. If any file cannot be read,
   nothing is uploaded.
 - Downloading never overwrites: an existing local file or folder of that name makes it fail.
-- Uploads are limited to `limits.upload_mb`, folders to 2,000 entries. Folder downloads have the
-  limits of the [HTTP download](API.md).
+- Uploads are limited to `limits.upload_mb`, folders to 20,000 entries. At most four of your uploads
+  are received at a time (more wait up to 60 seconds), and one that stops arriving for 60 seconds is
+  given up. Folder downloads have the limits of the [HTTP download](API.md).
 
 ## Skills
 

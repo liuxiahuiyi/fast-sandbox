@@ -2,22 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from fast_sandbox.adapters.filesystem.jail import LocalTree
 from fast_sandbox.core import errors
-from tests.conftest import Server, free_port, make_config, project_dir, serve, write
+from tests.conftest import Server, project_dir, write
 from tests.support.files import build
 from tests.support.projects import User
 
 
 @pytest.fixture
-def server(tmp_path: Path) -> Iterator[Server]:
-    config = make_config(tmp_path, free_port(), auth={"admins": ["root"]})
-    yield from serve(config, tmp_path)
+def server(root_server: Server) -> Server:
+    return root_server
 
 
 def test_a_failed_deletion_leaves_the_project_as_it_was(

@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
 import socket
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
-import httpx2
-from mcp import Client
-from mcp.client.streamable_http import streamable_http_client
 
 from tests.conftest import (
     Server,
     insert_project,
+    project_dir,
 )
-from tests.support.server import session
+from tests.support.server import mcp_session, session
 from tests.support.tree import pack
 
 
@@ -91,13 +89,8 @@ def members(user: User, project: str) -> dict[str, str]:
 def mcp(
     server: Server, headers: dict[str, str], calls: list[tuple[str, dict[str, Any]]]
 ) -> list[Any]:
-    async def go() -> list[Any]:
-        async with httpx2.AsyncClient(headers=headers) as http:
-            transport = streamable_http_client(f"{server.url}/mcp", http_client=http)
-            async with Client(transport) as client:
-                return [await client.call_tool(name, args) for name, args in calls]
-
-    return asyncio.run(go())
+    """The result of each call, with these headers."""
+    return mcp_session(server.url, headers, calls)[1:]
 
 
 class Held:
@@ -127,3 +120,15 @@ class Held:
             answer += chunk
         self.socket.close()
         return int(answer.split()[1])
+
+
+def shared_of(server: Server, *parts: str) -> Path:
+    """Inside the shared content of the project "alpha"."""
+    return project_dir(server.base, "alpha").joinpath(*parts)
+
+
+def administrator_of_alpha(server: Server) -> User:
+    """The administrator of the project "alpha", not of the system."""
+    user = User(server, "boss")
+    user.owns("alpha")
+    return user

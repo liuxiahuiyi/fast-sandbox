@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import tempfile
 from typing import Any
 
 from starlette.datastructures import UploadFile
@@ -13,7 +12,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from fast_sandbox.core.errors import InvalidArgument, TooLarge
 from fast_sandbox.core.identity import SCOPE_WRITE
 from fast_sandbox.core.paths import normalize_name
-from fast_sandbox.interfaces.downloads import download_response, stream
+from fast_sandbox.interfaces.transfers import download_response, store_folder, stream
 from fast_sandbox.interfaces.web.guard import Endpoints
 from fast_sandbox.interfaces.web.requests import capped, json_object, length_within, read_body
 from fast_sandbox.services.audit import audited
@@ -187,20 +186,8 @@ class FileEndpoints(Endpoints):
             raise InvalidArgument("send the folder as application/zip")
         scope = request.query_params.get("scope", "personal")
         path = request.query_params.get("path", "/")
-        args = {"scope": scope, "path": path}
-        with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as spool:
-            received = 0
-            async for chunk in request.stream():
-                received += len(chunk)
-                if received > limit:
-                    raise TooLarge(f"send at most {limit} bytes")
-                await asyncio.to_thread(spool.write, chunk)
-            spool.seek(0)
-            async with audited(self.services.audit, who, "upload_tree", args) as record:
-                done = await self.services.tree.upload(who, scope, path, spool)
-                record.update(
-                    result=done.path, files=done.files, bytes=done.size, sha256=done.sha256
-                )
+        async with self.services.uploads.receive(who, request, limit) as spool:
+            done = await store_folder(self.services, who, scope, path, spool)
         return JSONResponse(
             {"path": done.path, "files": done.files, "size": done.size}, status_code=201
         )

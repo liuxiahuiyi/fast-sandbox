@@ -7,7 +7,6 @@ import json
 import socket
 import threading
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +16,7 @@ import pytest
 from fast_sandbox.adapters.sandbox.runtime import BwrapSandbox
 from fast_sandbox.core.identity import ALL_SCOPES
 from fast_sandbox.ports.sandbox import ExecResult, Mounts
-from tests.conftest import Server, free_port, make_config, serve
+from tests.conftest import Server
 
 
 class Hanging:
@@ -34,11 +33,6 @@ class Hanging:
             self.cancelled.set()
             raise
         raise AssertionError("not cancelled")
-
-
-@pytest.fixture
-def server(tmp_path: Path) -> Iterator[Server]:
-    yield from serve(make_config(tmp_path, free_port()), tmp_path)
 
 
 @pytest.mark.parametrize("protocol", ["2025-06-18", "2026-07-28"])

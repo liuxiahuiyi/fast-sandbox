@@ -6,19 +6,24 @@ import asyncio
 import json
 import time
 import tracemalloc
-from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
-from fast_sandbox.adapters.storage.sql import SqlTokens, create_database
 from fast_sandbox.core import errors
-from fast_sandbox.core.identity import ALL_SCOPES
 from fast_sandbox.interfaces.mcp import bodies
-from fast_sandbox.services.authentication import TokenService
-from tests.conftest import Server, free_port, make_config, serve
+from tests.conftest import Server
+from tests.support.server import token
+
+
+def mcp_headers(server: Server) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {token(server)}",
+        "X-Project": "demo",
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
 
 
 def call(arguments: dict[str, Any], tool: str = "ls") -> bytes:
@@ -274,30 +279,8 @@ def test_a_long_string_is_not_copied_while_counting() -> None:
         tracemalloc.stop()
 
 
-@pytest.fixture
-def server(tmp_path: Path) -> Iterator[Server]:
-    yield from serve(make_config(tmp_path, free_port()), tmp_path)
-
-
-def token(server: Server) -> dict[str, str]:
-    async def create() -> str:
-        engine = create_database(server.base / "db" / "fs.db")
-        try:
-            secret, _ = await TokenService(SqlTokens(engine)).create("alice", "t", ALL_SCOPES)
-            return secret
-        finally:
-            await engine.dispose()
-
-    return {
-        "Authorization": f"Bearer {asyncio.run(create())}",
-        "X-Project": "demo",
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-    }
-
-
 def test_mcp_refuses_bodies_of_countless_values(server: Server) -> None:
-    headers = token(server)
+    headers = mcp_headers(server)
     with httpx.Client(base_url=server.url, headers=headers, timeout=60) as client:
         big = "," * (2 * 1024 * 1024)
         written = client.post(

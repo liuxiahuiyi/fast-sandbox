@@ -184,22 +184,19 @@ async function openDirectory(path) {
   body.replaceChildren();
   for (const entry of entries) body.append(entryRow(entry));
   for (const entry of shadowed) body.append(shadowedRow(entry));
-  if (truncated) {
-    const cell = el("td", "ov-empty", `条目过多，仅显示前 ${entries.length} 项`);
-    cell.colSpan = 4;
-    const row = el("tr");
-    row.append(cell);
-    body.append(row);
-  }
-  if (!entries.length && !shadowed.length) {
-    const cell = el("td", "ov-empty", "空目录");
-    cell.colSpan = 4;
-    const row = el("tr");
-    row.append(cell);
-    body.append(row);
-  }
+  if (truncated) body.append(noteRow(`条目过多，仅显示前 ${entries.length} 项`));
+  if (!entries.length && !shadowed.length) body.append(noteRow("空目录"));
   const tree = await treeNode("/", "/");
   if (load === latest.directory) $("tree").replaceChildren(tree);
+}
+
+// A row of the file table that only says something.
+function noteRow(text) {
+  const cell = el("td", "ov-empty", text);
+  cell.colSpan = 4;
+  const row = el("tr");
+  row.append(cell);
+  return row;
 }
 
 // The stored name is unchanged; ".old" only marks the row as the covered copy.
@@ -253,8 +250,7 @@ function entryRow(entry) {
   }
   const required = ["/skills", "/shared", "/tmp"].includes(entry.path) ||
     within(state.me.home, entry.path);
-  const removable = !entry.read_only || state.me.system_admin ||
-    (manages() && !within(entry.path, state.me.home));
+  const removable = !entry.read_only || isSharedArea(entry.path);
   if (!required && removable) {
     actions.append(actionButton("删除", () => remove(entry), true));
   }
@@ -448,7 +444,7 @@ async function uploadFiles(files) {
       if (confirm(where + " 已存在，覆盖？")) await send(true);
     }
   }
-  if (stillIn(project)) await openDirectory(directory);
+  await refresh(project);  // the folder now open, which may not be the one uploaded into
   if (tooLarge.length) notify("超过上传大小上限，未上传：" + tooLarge.join("、"), true);
   else notify("上传完成");
 }
@@ -467,7 +463,7 @@ async function uploadFolder(files) {
   await api(`${project}tree?scope=${scope}&path=${q(directory)}`, {
     method: "POST", headers: { "Content-Type": "application/zip" }, body: makeZip(entries),
   });
-  if (stillIn(project)) await openDirectory(directory);
+  await refresh(project);
   notify("上传完成");
 }
 

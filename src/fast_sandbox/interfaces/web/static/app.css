@@ -16,7 +16,6 @@
   --ov-ui-color-fill-hover: #f1f2f9;
   --ov-ui-color-danger: #e31b54;
   --ov-ui-color-error: #c43838;
-  --ov-ui-color-success: #1f9d55;
   --ov-ui-shadow-overlay: 0 8px 24px rgb(0 0 0 / 10%);
 }
 * { box-sizing: border-box; }

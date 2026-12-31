@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from pathlib import Path
-
 import httpx
 import pytest
 
-from tests.conftest import Server, free_port, make_config, serve
+from tests.conftest import Server
 from tests.support.server import gateway, sign_in
 
 
 @pytest.fixture
-def server(tmp_path: Path) -> Iterator[Server]:
-    auth: dict[str, object] = {"admins": ["root"]}
-    yield from serve(make_config(tmp_path, free_port(), auth=auth), tmp_path)
+def server(root_server: Server) -> Server:
+    return root_server
 
 
 def test_the_gateway_identity_takes_over_from_an_older_session(server: Server) -> None:

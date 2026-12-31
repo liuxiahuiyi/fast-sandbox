@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-from collections.abc import Iterator
-from pathlib import Path
 
 import httpx
 import pytest
@@ -13,11 +11,8 @@ import pytest
 from tests.conftest import (
     SKILL,
     Server,
-    free_port,
     home_dir,
-    make_config,
     project_dir,
-    serve,
     tenant_dir,
     write,
 )
@@ -25,11 +20,6 @@ from tests.support.projects import User, mcp
 from tests.support.server import token
 
 SHADOWED = "projects/demo/shadowed"
-
-
-@pytest.fixture
-def server(tmp_path: Path) -> Iterator[Server]:
-    yield from serve(make_config(tmp_path, free_port()), tmp_path)
 
 
 def personal_then_published(server: Server) -> User:

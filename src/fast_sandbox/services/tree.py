@@ -112,8 +112,7 @@ class TreeService:
             self._store(who.tenant, tree, rule, archive)
             self._workspace.usage.invalidate(who.tenant)
             if scope == "shared":
-                view.catalog.invalidate()
-                view.catalog.shared_skills(fresh=True)  # here, so readers do not wait
+                _publish(view)
             final = join((*parent, archive.name))
             return Uploaded(final, len(archive.files), archive.size, archive.digest())
 
@@ -178,8 +177,7 @@ class TreeService:
                 private=private,
                 max_bytes=max_bytes,
             )
-            view.catalog.invalidate()
-            view.catalog.shared_skills(fresh=True)  # here, so readers do not wait
+            _publish(view)
             return written
 
         lock = self._shared_lock(who.project, parent)
@@ -221,8 +219,7 @@ class TreeService:
             if parents:
                 self._make_parents(tree, target.parts, private)
             tree.mkdir(target.parts, parents=False, private=private)
-            view.catalog.invalidate()
-            view.catalog.shared_skills(fresh=True)  # here, so readers do not wait
+            _publish(view)
 
         lock = self._shared_lock(who.project, parts[:-1])
         async with lock, self._workspace.gate.use(who) as current:
@@ -288,8 +285,7 @@ class TreeService:
             finally:  # a failure may leave part of the folder removed
                 self._workspace.usage.invalidate(who.tenant)
                 if target.read_only:
-                    view.catalog.invalidate()
-                    view.catalog.shared_skills(fresh=True)  # here, so readers do not wait
+                    _publish(view)
             return "shared" if target.read_only else "personal"
 
         async with self._workspace.lock(who.tenant), self._workspace.gate.use(who) as current:
@@ -310,12 +306,10 @@ class TreeService:
     @staticmethod
     def _check_skill(view: TenantView, rule: Upload, archive: Archive) -> None:
         if rule.requires_skill:
-            tree = view.location(rule.target).tree
-            base = (SKILLS,) if rule.target.source is Source.OWN else ()
-            try:
-                tree.stat((*base, rule.requires_skill, skill_rules.SKILL_FILE))
-            except NotFound:
-                raise SkillInvalid("upload the skill with its SKILL.md first") from None
+            if rule.target.source is Source.OWN:
+                _require_own_skill(view, rule.requires_skill)
+            else:
+                _require_shared_skill(view.location(rule.target).tree, rule.requires_skill)
         if rule.skill is None:
             return
         skill_md = archive.files.get((skill_rules.SKILL_FILE,))
@@ -373,9 +367,23 @@ class TreeService:
                     self._workspace.leftovers.remove(tenant, tree, leftover)
 
 
+def _publish(view: TenantView) -> None:
+    """Make a change of shared content count. Read here, so that readers do not wait."""
+    view.catalog.invalidate()
+    view.catalog.shared_skills(fresh=True)
+
+
 def _require_shared_skill(tree: FileTree, name: str) -> None:
+    _require_skill_file(tree, (name, skill_rules.SKILL_FILE))
+
+
+def _require_own_skill(view: TenantView, name: str) -> None:
+    _require_skill_file(view.own, (SKILLS, name, skill_rules.SKILL_FILE))
+
+
+def _require_skill_file(tree: FileTree, parts: Parts) -> None:
     try:
-        tree.stat((name, skill_rules.SKILL_FILE))
+        tree.stat(parts)
     except NotFound:
         raise SkillInvalid("upload the skill with its SKILL.md first") from None
 

@@ -8,7 +8,7 @@ import os
 import shutil
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,15 +24,17 @@ from fast_sandbox.services.view import TenantView
 from tests.conftest import (
     SKILL,
     Server,
-    free_port,
-    make_config,
     project_dir,
-    serve,
     write,
 )
 from tests.support.files import ALICE, build, own, search_of
 from tests.support.server import sign_in
 from tests.support.tree import pack, skill
+
+
+@pytest.fixture
+def server(root_server: Server) -> Server:
+    return root_server
 
 
 def test_shared_skills_are_read_once_for_concurrent_callers(
@@ -196,12 +198,6 @@ def test_a_result_overtaken_by_a_change_is_not_kept(
     monkeypatch.setattr(skills_module, "check_skill", changed_meanwhile)
     assert catalog.shared_skills(fresh=True) == {"pdf-tools"}
     assert catalog._known == {"earlier"} and not catalog._checked
-
-
-@pytest.fixture
-def server(tmp_path: Path) -> Iterator[Server]:
-    auth: dict[str, object] = {"admins": ["root"]}
-    yield from serve(make_config(tmp_path, free_port(), auth=auth), tmp_path)
 
 
 @pytest.mark.parametrize("folder", ["/skills", "home"])

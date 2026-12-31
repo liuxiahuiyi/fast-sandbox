@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 from fast_sandbox.adapters.storage.sql import SqlSessions, create_database
 from fast_sandbox.services.authentication import SessionService
@@ -529,3 +529,31 @@ def test_a_refused_folder_download_is_shown_on_the_page(start: Start) -> None:
     ui.row("big").get_by_role("button", name="下载").click()
     notice(ui, "the folder is larger than", error=True)
     expect(ui.row("big")).to_be_visible()  # still on the page
+
+
+@pytest.mark.parametrize("control", ["upload-input", "folder-input"])
+def test_an_upload_finishing_elsewhere_keeps_the_folder_now_open(
+    start: Start, tmp_path: Path, control: str
+) -> None:
+    ui = ready(start()[0])
+    write(ui.root / "a" / "keep", "x")
+    write(ui.root / "b" / "there", "x")
+    ui.page.locator("#refresh").click()
+    ui.row("a").locator("td button").first.click()
+    expect(ui.row("keep")).to_be_visible()
+    held: list[Route] = []
+    ui.page.route(re.compile(r"/(upload|tree)[?]"), lambda route: held.append(route))
+    name = "team/new.txt" if control == "folder-input" else "new.txt"
+    pick(ui, tmp_path, {name: b"n"}, control)
+    for _ in range(100):
+        if held:
+            break
+        ui.page.wait_for_timeout(50)
+    ui.page.locator("#breadcrumb button").first.click()
+    ui.row("b").locator("td button").first.click()
+    expect(ui.row("there")).to_be_visible()
+    held[0].continue_()
+    notice(ui, "上传完成")
+    ui.page.wait_for_timeout(300)
+    expect(ui.row("there")).to_be_visible()  # still in /b
+    expect(ui.row("keep")).to_have_count(0)
