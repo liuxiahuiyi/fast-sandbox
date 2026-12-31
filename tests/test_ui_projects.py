@@ -341,3 +341,98 @@ def test_shadowed_copies_are_shown_as_old_and_can_be_deleted(start: Start) -> No
     ui.row(".rc.old").locator("button").click()
     expect(ui.row(".rc.old")).to_have_count(0)
     assert (base / "home" / "shared_home" / ".rc").read_text() == "shared"
+
+
+# -- editing shared content and new shared folders ------------------------------------------
+
+
+def enter(ui: Ui, name: str) -> None:
+    ui.row(name).locator("td button").first.click()
+    expect(ui.page.locator("#breadcrumb")).to_contain_text(name)
+
+
+def test_a_project_administrator_edits_and_creates_shared_content(start: Start) -> None:
+    ui, server = start({"alpha": "admin"})
+    page = ui.page
+    target = project_dir(server.base, "alpha") / "shared" / "notes.txt"
+    write(target, "old\n")
+    enter(ui, "shared")
+    ui.edit("notes.txt")
+    ui.area.fill("new\n")
+
+    ui.accept = False
+    ui.button("save").click()  # declined
+    page.wait_for_timeout(300)
+    assert "保存共享内容 项目 alpha 中的 /shared/notes.txt" in ui.dialogs[-1]
+    assert "项目成员" in ui.dialogs[-1] and target.read_bytes() == b"old\n"
+    expect(ui.area).to_have_value("new\n")
+    ui.accept = True
+    ui.save()
+    notice(ui, "已保存")
+    assert target.read_bytes() == b"new\n"
+
+    ui.typed = "team"
+    page.locator("#new-folder").click()
+    expect(ui.row("team")).to_contain_text("只读")
+    assert "项目共享内容 /shared" in ui.dialogs[-1]
+    assert (project_dir(server.base, "alpha") / "shared" / "team").is_dir()
+    assert not (tenant_dir(server.base, "dev", "alpha") / "shared" / "team").exists()
+    ui.accept = False
+    page.locator("#new-folder").click()  # cancelled
+    ui.accept = True
+
+
+def test_a_shared_conflict_can_be_overwritten(start: Start) -> None:
+    ui, server = start({"alpha": "admin"})
+    target = project_dir(server.base, "alpha") / "shared" / "notes.txt"
+    write(target, "old\n")
+    enter(ui, "shared")
+    ui.edit("notes.txt")
+    ui.area.fill("mine\n")
+    target.write_text("theirs\n")
+    ui.button("save").click()
+    notice(ui, "已保存")
+    assert "在你编辑期间被修改" in ui.dialogs[-1] and target.read_bytes() == b"mine\n"
+
+
+def test_members_cannot_edit_shared_content(start: Start) -> None:
+    ui, server = start({"alpha": "member"})
+    write(project_dir(server.base, "alpha") / "shared" / "notes.txt", "old\n")
+    enter(ui, "shared")
+    ui.open("notes.txt")
+    expect(ui.button("edit")).to_be_hidden()
+    expect(ui.page.locator("#new-folder")).to_be_hidden()
+
+
+def test_a_folder_next_to_shared_skills_stays_personal_unless_ticked(start: Start) -> None:
+    ui, server = start({"alpha": "admin"})
+    write(
+        project_dir(server.base, "alpha") / "shared_skills" / "demo" / "SKILL.md",
+        SKILL.format(name="demo"),
+    )
+    page = ui.page
+    enter(ui, "skills")
+    enter(ui, "demo")
+    expect(page.locator("#upload-shared")).to_be_checked()  # the skill itself is shared
+    ui.typed = "references"
+    page.locator("#new-folder").click()
+    expect(ui.row("references")).to_be_visible()
+    assert (project_dir(server.base, "alpha") / "shared_skills" / "demo" / "references").is_dir()
+    ui.open("SKILL.md")
+    ui.button("edit").click()
+    ui.area.fill("broken")
+    ui.button("save").click()
+    notice(ui, "frontmatter")
+    expect(ui.area).to_have_value("broken")
+
+
+def test_a_system_administrator_edits_the_shared_home(start: Start) -> None:
+    ui, server = start({"alpha": "member"}, system_admin=True)
+    write(server.base / "home" / "shared_home" / ".shared-rc", "old\n")
+    open_home(ui)
+    ui.edit(".shared-rc")
+    ui.area.fill("new\n")
+    ui.save()
+    notice(ui, "已保存")
+    assert "所有项目的所有用户" in ui.dialogs[-1]
+    assert (server.base / "home" / "shared_home" / ".shared-rc").read_bytes() == b"new\n"

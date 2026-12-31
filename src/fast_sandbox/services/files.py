@@ -140,17 +140,12 @@ class FileService:
     async def save(self, who: Principal, path: str, data: bytes, version: str) -> Written:
         """Replace an existing text file, unless it changed since ``load``."""
         parts = split(path)
-        if b"\0" in data or _decode(data) is None:
-            raise InvalidArgument("content must be UTF-8 text")
+        require_text(data)
 
         def work(view: TenantView) -> Written:
-            view.rules.check_file(parts)
-            try:
-                current = self._content(view, parts)
-            except (NotFound, TooLarge):
-                raise Conflict from None
-            if hashlib.sha256(current).hexdigest() != version:
-                raise Conflict
+            target, _ = view.rules.check_file(parts)
+            location = view.location(target)
+            require_unchanged(location.tree, location.parts, version, self.read_max_bytes)
             return self._store(who, view, parts, [data], True, self.write_max_bytes)
 
         return await self.workspace.write(who, work)
@@ -342,6 +337,22 @@ def _missing(tree: FileTree, parts: Parts) -> int:
         else:
             break
     return missing
+
+
+def require_text(data: bytes) -> None:
+    if b"\0" in data or _decode(data) is None:
+        raise InvalidArgument("content must be UTF-8 text")
+
+
+def require_unchanged(tree: FileTree, parts: Parts, version: str, max_bytes: int) -> None:
+    """``Conflict`` unless the file still has the content that ``version`` is the hash of."""
+    try:
+        with tree.open_read(parts) as handle:
+            current = handle.read(max_bytes + 1)
+    except NotFound:
+        raise Conflict from None
+    if len(current) > max_bytes or hashlib.sha256(current).hexdigest() != version:
+        raise Conflict
 
 
 def collect_skill_md(chunks: Iterable[bytes]) -> bytes:

@@ -18,6 +18,11 @@ it in `[sandbox] allow_degraded`:
 | `network` | The sandbox reaches host ports and cloud metadata addresses. |
 | `limits` | Limits apply per process only; as root the process count is unlimited. |
 
+One combination cannot be accepted: without user namespaces (the service runs as root and bwrap
+creates the namespaces itself), a fresh `/proc` is required. With the host's `/proc` a command
+could reach every user's files, so `execute` is unavailable and `check-env` says why, whatever
+`allow_degraded` says. File tools keep working.
+
 ## Service user
 
 Create an unprivileged user with a home directory. The sandbox uses the same HOME path:

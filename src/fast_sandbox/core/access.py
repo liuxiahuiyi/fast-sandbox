@@ -153,14 +153,27 @@ class PathRules:
 
     def check_directory(self, parts: Parts) -> tuple[Target, str | None]:
         """Return the target and the skill that must already exist, if any."""
-        target = self.writable(parts)
+        return self.writable(parts), self._directory_rules(parts)
+
+    def check_shared_directory(
+        self, parts: Parts, *, admin: bool, project_admin: bool
+    ) -> tuple[Target, str | None]:
+        """Creating a folder in shared content, with the same rights as uploading there and the
+        same skill rules as for a folder of the caller's own.
+        """
+        parent = parts[:-1]
+        self._require_shared_rights(parent, admin=admin, project_admin=project_admin)
+        self._require_uploadable(parts)
+        return self._shared_target(parent, parts), self._directory_rules(parts)
+
+    def _directory_rules(self, parts: Parts) -> str | None:
         if not parts or parts[0] != SKILLS or len(parts) == 1:
-            return target, None
+            return None
         if len(parts) == 2:
             raise SkillLayout("create a skill by writing /skills/<name>/SKILL.md")
         if parts[2] not in skills.SKILL_SUBDIRS:
             raise SkillLayout("a skill contains SKILL.md, scripts/, references/ and assets/")
-        return target, parts[1]
+        return parts[1]
 
     def check_upload(
         self,

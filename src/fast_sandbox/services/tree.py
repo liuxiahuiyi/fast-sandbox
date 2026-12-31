@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import os
 import uuid
 from collections import defaultdict
@@ -15,6 +16,7 @@ from fast_sandbox.core import skills as skill_rules
 from fast_sandbox.core.access import SKILLS, Source, Target, Upload
 from fast_sandbox.core.errors import (
     InvalidName,
+    IsDirectory,
     NotDirectory,
     NotFound,
     PathEscape,
@@ -30,7 +32,7 @@ from fast_sandbox.core.paths import MAX_DEPTH, TEMP_PREFIX, join, split
 from fast_sandbox.ports.files import FileTree, Parts, Written
 from fast_sandbox.services.archive import Archive, read_zip
 from fast_sandbox.services.concurrency import run_to_completion
-from fast_sandbox.services.files import collect_skill_md
+from fast_sandbox.services.files import collect_skill_md, require_text, require_unchanged
 from fast_sandbox.services.replace import discard, swap
 from fast_sandbox.services.skills import validate_skill_md
 from fast_sandbox.services.view import TenantView
@@ -124,9 +126,11 @@ class TreeService:
         *,
         overwrite: bool,
         max_bytes: int,
+        version: str | None = None,
     ) -> Written:
         """Put one file into shared content, in the directory ``path``. The caller's own files
-        are written with ``FileService.write``.
+        are written with ``FileService.write``. With ``version``, the file is only replaced if
+        it still has that content.
         """
         who.require(SCOPE_WRITE)
         parent = split(path)
@@ -138,11 +142,10 @@ class TreeService:
                 parent, name, admin=who.admin, project_admin=who.project_admin
             )
             tree = view.location(target).tree
+            if version is not None:  # nothing else changes shared content: this holds its lock
+                require_unchanged(tree, target.parts, version, max_bytes)
             if rule.requires_skill:
-                try:
-                    tree.stat((rule.requires_skill, skill_rules.SKILL_FILE))
-                except NotFound:
-                    raise SkillInvalid("upload the skill with its SKILL.md first") from None
+                _require_shared_skill(tree, rule.requires_skill)
             size = source.seek(0, os.SEEK_END)
             source.seek(0)
             if size > max_bytes:
@@ -175,6 +178,48 @@ class TreeService:
         lock = self._shared_lock(who.project, parent)
         async with lock, self._workspace.gate.use(who) as current:
             return await run_to_completion(lambda: _writable(lambda: work(current)))
+
+    async def save_file(
+        self, who: Principal, path: str, data: bytes, version: str, *, max_bytes: int
+    ) -> Written:
+        """Replace an existing shared text file, unless it changed since it was opened."""
+        require_text(data)
+        parts = split(path)
+        if not parts:
+            raise IsDirectory
+        return await self.upload_file(
+            who,
+            join(parts[:-1]),
+            parts[-1],
+            io.BytesIO(data),
+            overwrite=True,
+            max_bytes=max_bytes,
+            version=version,
+        )
+
+    async def make_directory(self, who: Principal, path: str, parents: bool = False) -> None:
+        """Create a folder in shared content."""
+        who.require(SCOPE_WRITE)
+        parts = split(path)
+
+        def work(who: Principal) -> None:
+            view = self._workspace.view(who.project, who.tenant)
+            target, skill = view.rules.check_shared_directory(
+                parts, admin=who.admin, project_admin=who.project_admin
+            )
+            tree = view.location(target).tree
+            if skill:
+                _require_shared_skill(tree, skill)
+            private = target.source is Source.SHARED_HOME
+            if parents:
+                self._make_parents(tree, target.parts, private)
+            tree.mkdir(target.parts, parents=False, private=private)
+            view.catalog.invalidate()
+            view.catalog.shared_skills(fresh=True)  # here, so readers do not wait
+
+        lock = self._shared_lock(who.project, parts[:-1])
+        async with lock, self._workspace.gate.use(who) as current:
+            await run_to_completion(lambda: _writable(lambda: work(current)))
 
     def _shared_lock(self, project: str, parent: Parts) -> asyncio.Lock:
         """Serializes changes to a project's shared content, or to the shared HOME."""
@@ -319,6 +364,13 @@ class TreeService:
             for leftover in (staged, replaced):
                 if leftover:
                     self._workspace.leftovers.remove(tenant, tree, leftover)
+
+
+def _require_shared_skill(tree: FileTree, name: str) -> None:
+    try:
+        tree.stat((name, skill_rules.SKILL_FILE))
+    except NotFound:
+        raise SkillInvalid("upload the skill with its SKILL.md first") from None
 
 
 def _writable[T](work: Callable[[], T]) -> T:

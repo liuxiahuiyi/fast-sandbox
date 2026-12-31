@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -189,3 +190,28 @@ def test_host_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_system_binds_start_with_usr() -> None:
     with contextlib.suppress(OSError):
         assert system_binds()[0] == ("/usr", "/usr")
+
+
+@pytest.mark.parametrize("accepted", [frozenset(), frozenset({"proc"}), ALL])
+def test_execute_is_refused_when_the_host_proc_would_lead_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accepted: frozenset[str]
+) -> None:
+    """No user namespace and no fresh /proc: not something a setting can accept."""
+    Host(monkeypatch, userns=False, privileged=True, proc=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    sandbox = runtime.create_sandbox(runtime.Settings(allow_degraded=accepted))
+    assert isinstance(sandbox, runtime.Unavailable)
+    assert "fresh /proc is required" in sandbox.reason
+    assert list(tmp_path.iterdir()) == []  # nothing is prepared for a sandbox that never runs
+    with pytest.raises(ExecFailed, match="unavailable"):
+        asyncio.run(sandbox.run(MOUNTS, "true", "/", 1))
+
+
+@pytest.mark.parametrize(("userns", "proc"), [(True, True), (True, False), (False, True)])
+def test_other_combinations_still_run(
+    monkeypatch: pytest.MonkeyPatch, userns: bool, proc: bool
+) -> None:
+    Host(monkeypatch, userns=userns, privileged=True, proc=proc)
+    sandbox = runtime.create_sandbox(runtime.Settings(allow_degraded=ALL))
+    assert isinstance(sandbox, runtime.BwrapSandbox)
+    assert (sandbox.profile.userns, sandbox.profile.fresh_proc) == (userns, proc)

@@ -34,6 +34,12 @@ def _stream(handle: IO[bytes]) -> Iterator[bytes]:
             yield chunk
 
 
+def _scope(value: object) -> str:
+    if value == "personal" or value == "shared":
+        return value
+    raise InvalidArgument('scope must be "personal" or "shared"')
+
+
 def _attachment(name: str) -> dict[str, str]:
     return {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"}
 
@@ -151,9 +157,16 @@ class FileEndpoints(Endpoints):
         version = request.query_params.get("version", "")
         if not version:
             raise InvalidArgument("pass the version returned when the file was opened")
+        scope = _scope(request.query_params.get("scope", "personal"))
         data = await read_body(request, limit)
-        async with audited(self.services.audit, who, "save", {"path": path}) as record:
-            written = await self.services.files.save(who, path, data, version)
+        args = {"path": path, "scope": scope}
+        async with audited(self.services.audit, who, "save", args) as record:
+            if scope == "shared":
+                written = await self.services.tree.save_file(
+                    who, path, data, version, max_bytes=limit
+                )
+            else:
+                written = await self.services.files.save(who, path, data, version)
             record.update(bytes=written.size, sha256=written.sha256)
         return JSONResponse({"size": written.size, "version": written.sha256})
 
@@ -165,9 +178,7 @@ class FileEndpoints(Endpoints):
             raise TooLarge(f"upload at most {limit} bytes, with a Content-Length header")
         directory = request.query_params.get("path", "/").rstrip("/")
         overwrite = request.query_params.get("overwrite") == "true"
-        scope = request.query_params.get("scope", "personal")
-        if scope not in ("personal", "shared"):
-            raise InvalidArgument('scope must be "personal" or "shared"')
+        scope = _scope(request.query_params.get("scope", "personal"))
         # Content-Length can lie about a chunked body, so the bytes are counted as they arrive.
         counted = Request(request.scope, capped(request.receive, limit + 1024 * 1024))
         async with counted.form(max_files=1, max_fields=1) as form:
@@ -199,8 +210,13 @@ class FileEndpoints(Endpoints):
         who = await self._editor(request)
         body = await json_object(request)
         path = str(body.get("path", ""))
-        async with audited(self.services.audit, who, "mkdir", {"path": path}):
-            await self.services.files.mkdir(who, path, bool(body.get("parents")))
+        scope = _scope(body.get("scope", "personal"))
+        parents = bool(body.get("parents"))
+        async with audited(self.services.audit, who, "mkdir", {"path": path, "scope": scope}):
+            if scope == "shared":
+                await self.services.tree.make_directory(who, path, parents)
+            else:
+                await self.services.files.mkdir(who, path, parents)
         return JSONResponse({"path": path}, status_code=201)
 
     async def upload_tree(self, request: Request) -> Response:

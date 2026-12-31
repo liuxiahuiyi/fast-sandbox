@@ -13,7 +13,7 @@ import yaml
 from fast_sandbox.core import skills as rules
 from fast_sandbox.core.errors import SandboxError, SkillInvalid
 from fast_sandbox.core.paths import MAX_DEPTH, TEMP_PREFIX, printable
-from fast_sandbox.ports.files import FileTree, Parts
+from fast_sandbox.ports.files import Entry, FileTree, Parts
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ def _problem(tree: FileTree, parts: Parts) -> str | None:
     try:
         if not rules.is_skill_name(name):
             return "invalid skill name"
-        entries = {e.name: e for e in tree.listdir(parts)}
+        entries = {e.name: e for e in _content(tree, parts)}
         if rules.SKILL_FILE not in entries or entries[rules.SKILL_FILE].kind != "file":
             return "SKILL.md is missing"
         for entry in entries.values():
@@ -54,17 +54,26 @@ def _problem(tree: FileTree, parts: Parts) -> str | None:
         return error.message
 
 
+def _content(tree: FileTree, parts: Parts) -> list[Entry]:
+    """What is in a folder of a skill. Files the server is still writing are not: a skill must
+    not disappear for everyone while something is uploaded or saved into it.
+    """
+    return [e for e in tree.listdir(parts) if not e.name.startswith(TEMP_PREFIX)]
+
+
 def _check_contents(tree: FileTree, skill: Parts) -> str | None:
     """Iterative and limited in depth: a command can nest folders without end."""
     pending = [(skill, False)]  # folder, and whether it is inside scripts/
     while pending:
         parts, in_scripts = pending.pop()
-        for entry in tree.listdir(parts):
+        for entry in _content(tree, parts):
             path = (*parts, entry.name)
             if entry.kind == "dir":
                 if len(path) >= MAX_DEPTH:
                     return f"folders are nested deeper than {MAX_DEPTH} levels"
-                pending.append((path, in_scripts or entry.name == "scripts"))
+                # Only the skill's own scripts/: a folder of that name further down is data,
+                # and files written there are not made executable.
+                pending.append((path, in_scripts or (parts == skill and entry.name == "scripts")))
             elif entry.kind != "file":
                 return f"symbolic link or special file: {entry.name}"
             elif in_scripts and not tree.is_executable(path):

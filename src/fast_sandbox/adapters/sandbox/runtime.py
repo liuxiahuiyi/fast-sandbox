@@ -207,12 +207,18 @@ def create_sandbox(settings: Settings) -> BwrapSandbox | Unavailable:
     if userns is None:
         return Unavailable(f"cannot create namespaces: {error}")
     report = {"namespaces": "user namespace" if userns else "privileged"}
-    state = _state_directory()
-    missing: dict[str, str] = {}
-
     base = ["bwrap", "--ro-bind", "/", "/"]
     base += ["--unshare-all", "--unshare-user"] if userns else ["--unshare-pid"]
     fresh_proc = not _try([*base, "--proc", "/proc", "true"])
+    if not userns and not fresh_proc:
+        # Not a degradation that can be accepted: without a user namespace the command is the
+        # same user as processes outside it, and the host /proc leads to their file systems.
+        return Unavailable(
+            "without a user namespace, a fresh /proc is required: with the host's /proc a "
+            "command could reach the files of every user"
+        )
+    state = _state_directory()
+    missing: dict[str, str] = {}
     report["proc"] = "new /proc" if fresh_proc else "host /proc, read-only"
     if not fresh_proc:
         missing["proc"] = _HELP["proc"]

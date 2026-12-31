@@ -159,17 +159,17 @@ async function openDirectory(path) {
   if (load !== latest.directory) return;
   state.path = path;
   const writable = canWrite(path) && !current.read_only;
-  $("new-folder").hidden = !writable;
   const shareable = isSharedArea(path);
   $("shared-option").hidden = !shareable;
   $("upload-shared-text").textContent = within(path, state.me.home)
-    ? "上传到共享 HOME（所有项目的所有用户可见）"
-    : "上传到本项目的共享内容（项目成员可见）";
+    ? "上传和新建到共享 HOME（所有项目的所有用户可见）"
+    : "上传和新建到本项目的共享内容（项目成员可见）";
   // Where the caller's own files cannot go only shared uploads are left; elsewhere personal
   // is the default.
   $("upload-shared").checked = shareable && !writable;
   $("upload-shared").disabled = !writable;
-  $("upload").hidden = $("upload-folder").hidden = !(writable || shareable);
+  $("new-folder").hidden = $("upload").hidden = $("upload-folder").hidden =
+    !(writable || shareable);
 
   const crumbs = $("breadcrumb");
   crumbs.replaceChildren(actionButton("/", () => openDirectory("/")));
@@ -270,8 +270,9 @@ const mayDiscard = () => !isDirty() || confirm("放弃未保存的修改？");
 function setEditing(editor) {
   state.editor = editor;
   const entry = state.previewing;
-  const editable = Boolean(entry) && !entry.read_only && !isImage(entry.name) &&
-    entry.size <= state.me.read_max_bytes;
+  // Shared content is read-only, except to those who may upload there.
+  const editable = Boolean(entry) && (!entry.read_only || isSharedArea(entry.path)) &&
+    !isImage(entry.name) && entry.size <= state.me.read_max_bytes;
   $("preview-edit").hidden = Boolean(editor) || !editable;
   $("preview-save").hidden = $("preview-cancel").hidden = !editor;
 }
@@ -284,7 +285,7 @@ function closePreview() {
 }
 
 async function startEditing() {
-  const { path } = state.previewing;
+  const { path, read_only: shared } = state.previewing;
   const load = latest.preview;
   const project = base();
   const { text, version } = await api(project + "content?path=" + q(path));
@@ -299,7 +300,7 @@ async function startEditing() {
   area.value = text;
   $("preview-body").replaceChildren(area);
   setEditing({
-    project, path, version, area, initial: area.value,
+    project, path, shared, version, area, initial: area.value,
     newline: crlf && !mixed ? "\r\n" : "\n",
   });
   area.focus();
@@ -322,7 +323,14 @@ async function store(editor) {
   const value = editor.area.value;
   const content = value.replace(/\n/g, editor.newline);
   const where = `项目 ${projectName(editor.project)} 中的 ${editor.path}`;
-  const send = (version) => api(`${editor.project}content?path=${q(editor.path)}&version=${q(version)}`, {
+  const scope = editor.shared ? "shared" : "personal";
+  if (editor.shared) {
+    const who = within(editor.path, state.me.home) ? "所有项目的所有用户" : "项目成员";
+    if (!confirm(`保存共享内容 ${where}？${who}看到的都会改变。`)) return;
+    if (state.editor !== editor) return;  // closed while being asked
+  }
+  const url = `${editor.project}content?scope=${scope}&path=${q(editor.path)}`;
+  const send = (version) => api(`${url}&version=${q(version)}`, {
     method: "PUT", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: content,
   });
   let saved;
@@ -726,10 +734,11 @@ $("folder-input").addEventListener("change", (event) => {
   run(() => uploadFolder(files));
 });
 $("new-folder").addEventListener("click", () => run(async () => {
-  const name = prompt("文件夹名称");
+  const { directory, project, shared, scope, where } = uploadTarget();
+  const name = prompt(shared ? `文件夹名称（创建到${where}）` : "文件夹名称");
   if (!name) return;
-  const project = base();
-  await api(project + "dirs", { method: "POST", json: { path: childOf(state.path, name) } });
+  const path = childOf(directory, name);
+  await api(project + "dirs", { method: "POST", json: { path, scope } });
   await refresh(project);
 }));
 $("logout").addEventListener("click", () => run(async () => {

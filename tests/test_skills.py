@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import shutil
 import threading
@@ -15,6 +16,7 @@ import pytest
 
 from fast_sandbox.adapters.filesystem import jail
 from fast_sandbox.core import errors
+from fast_sandbox.core.identity import ALL_SCOPES, Principal
 from fast_sandbox.core.paths import MAX_DEPTH
 from fast_sandbox.ports.files import Entry
 from fast_sandbox.services import skills as skills_module
@@ -26,6 +28,7 @@ from tests.conftest import (
     make_config,
     project_dir,
     serve,
+    write,
 )
 from tests.support.files import ALICE, build, own, search_of
 from tests.support.server import sign_in
@@ -252,3 +255,103 @@ def test_a_file_name_that_is_not_utf8_does_not_break_the_listing(
     assert answer.status_code == 200, answer.text
     problems = {e["name"]: e["problem"] for e in answer.json()["entries"]}
     assert "bad\ufffd" in problems["aa"]
+
+
+@pytest.mark.parametrize(
+    "temporary",
+    [".fs-tmp-0123", "scripts/.fs-tmp-0123", "references/.fs-tmp-0123", ".fs-tmp-dir/f"],
+)
+def test_a_skill_stays_while_the_server_writes_into_it(tmp_path: Path, temporary: str) -> None:
+    files = build(tmp_path)
+    catalog = files.workspace.view("demo", "alice").catalog
+    path = project_dir(tmp_path) / "shared_skills" / "pdf-tools" / temporary
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("half written")
+    path.chmod(0o600)  # as it is until the write has finished
+    catalog.invalidate()
+    assert catalog.shared_skills(fresh=True) == {"pdf-tools"}
+
+
+def test_a_shared_skill_is_listed_throughout_saves_and_uploads(server: Server) -> None:
+    services = server.application.services
+    who = Principal("root", "root", ALL_SCOPES, "ui", admin=True)
+    text = SKILL.format(name="pdf-tools").encode()
+
+    async def scenario() -> None:
+        inside = await services.projects.enter(who, "demo")
+        catalog = services.files.workspace.view("demo", "root").catalog
+        seen: list[bool] = []
+        done = threading.Event()
+
+        def watch() -> None:
+            while not done.is_set():
+                seen.append("pdf-tools" in catalog.shared_skills(fresh=True))
+
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        try:
+            for index in range(30):
+                await services.tree.upload_file(
+                    inside,
+                    "/skills/pdf-tools/scripts",
+                    "big.sh",
+                    io.BytesIO(b"#" * 500_000),
+                    overwrite=True,
+                    max_bytes=10**6,
+                )
+                await services.tree.upload_file(
+                    inside,
+                    "/skills/pdf-tools",
+                    "SKILL.md",
+                    io.BytesIO(text + b"x" * index),
+                    overwrite=True,
+                    max_bytes=10**6,
+                )
+        finally:
+            done.set()
+            watcher.join()
+        assert seen and all(seen), f"gone in {seen.count(False)} of {len(seen)} looks"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("path", "mode", "usable"),
+    [
+        ("scripts/run.sh", 0o755, True),
+        ("scripts/run.sh", 0o644, False),
+        ("scripts/lib/deep.sh", 0o644, False),
+        ("scripts/scripts/a.sh", 0o644, False),
+        ("references/scripts/a.md", 0o644, True),
+        ("assets/project/scripts/build.js", 0o644, True),
+    ],
+)
+def test_only_the_skills_own_scripts_must_be_executable(
+    tmp_path: Path, path: str, mode: int, usable: bool
+) -> None:
+    files = build(tmp_path)
+    catalog = files.workspace.view("demo", "alice").catalog
+    write(project_dir(tmp_path) / "shared_skills" / "pdf-tools" / path, "x", mode)
+    catalog.invalidate()
+    assert ("pdf-tools" in catalog.shared_skills(fresh=True)) is usable
+
+
+def test_a_scripts_folder_among_the_references_keeps_the_skill(server: Server) -> None:
+    client, headers = sign_in(server, "root")
+
+    def upload(path: str, files: dict[str, str]) -> None:
+        answer = client.post(
+            "/api/v1/projects/demo/tree",
+            params={"path": path, "scope": "shared"},
+            content=pack(files),
+            headers={**headers, "Content-Type": "application/zip"},
+        )
+        assert answer.status_code == 201, answer.text
+
+    upload("/skills", skill("tpl"))
+    upload("/skills/tpl/assets", {"project/scripts/build.js": "x"})
+    folder = {"path": "/skills/tpl/references/scripts", "parents": True, "scope": "shared"}
+    made = client.post("/api/v1/projects/demo/dirs", json=folder, headers=headers)
+    assert made.status_code == 201, made.text
+    listed = client.get("/api/v1/projects/demo/list", params={"path": "/skills"}).json()
+    assert "tpl" in [e["name"] for e in listed["entries"]]

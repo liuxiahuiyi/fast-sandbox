@@ -142,12 +142,16 @@ The exact text of a UTF-8 file up to `limits.read_mb`, for editing.
 {"text": "line 1\r\nline 2\n", "version": "<sha256 of the file>"}
 ```
 
-### `PUT .../content?path=/a.txt&version=<version>`
+### `PUT .../content?path=/a.txt&version=<version>&scope=personal`
 
 Replaces an existing text file with the request body (UTF-8, at most `limits.read_mb`, with a
 `Content-Length` header). Returns `size` and the new `version`. If the file was changed or
 removed since it was read, it returns `409 CONFLICT` and writes nothing. A command running in a
 sandbox at the same moment is not covered by this check.
+
+`scope=shared` saves a shared file: `/shared` or `/skills` for a project or system administrator,
+the shared HOME for a system administrator. `SKILL.md` is validated and the file counts towards
+`limits.shared_mb`.
 
 ### `GET .../raw?path=/a.png`
 
@@ -178,7 +182,9 @@ towards `limits.shared_mb`.
 
 ### `POST .../dirs`
 
-Body `{"path": "/a/b", "parents": false}`. Returns `201`.
+Body `{"path": "/a/b", "parents": false, "scope": "personal"}`. Returns `201`. `scope=shared` creates
+the folder in shared content, with the rights of a shared upload. In `/skills`, only
+`scripts/`, `references/`, `assets/` and folders below them, in a skill that has its `SKILL.md`.
 
 ## Folders
 
