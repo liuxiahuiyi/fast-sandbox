@@ -102,8 +102,8 @@ install the server in an agent that should edit a local project.
 
 | Scope | Tools |
 |---|---|
-| `sandbox:files.read` | `ls`, `read_file`, `glob`, `grep` |
-| `sandbox:files.write` | `write_file`, `edit_file`, `delete` |
+| `sandbox:files.read` | `ls`, `read_file`, `glob`, `grep`, `download` |
+| `sandbox:files.write` | `write_file`, `edit_file`, `delete`, `upload` |
 | `sandbox:execute` | `execute` |
 
 ## Paths
@@ -113,7 +113,8 @@ Paths have at most 128 levels and names at most 255 bytes.
 All paths are rooted at your own tree in the project; `execute` sees the same tree as `/`. Your HOME
 is the same in all your projects. `..` and symbolic
 links are rejected by the file tools. `/shared`, shared skills and shared HOME entries are
-read-only; administrators change them with the [HTTP folder API](API.md#folders), not with tools.
+read-only to every tool; administrators change them on the web page or with the
+[HTTP API](API.md).
 System directories are visible inside `execute` only.
 
 ## Tools
@@ -128,12 +129,39 @@ System directories are visible inside `execute` only.
 | `glob` | `pattern`, `path` (`/`) | JSON array of paths. `*` stays in one directory, `**` spans them, `{a,b}` works. At most 5000 results, 10 seconds. |
 | `grep` | `pattern`, `path`, `glob`, `output_mode` (`files_with_matches`), `ignore_case` (false) | Literal string search. `output_mode`: `files_with_matches`, `content`, `count`. At most 1000 matches, 10 seconds. |
 | `execute` | `command`, `timeout` (server setting, max 600), `cwd` (`/`) | `{exit_code, stdout, stderr, truncated, timed_out, duration_ms}` |
+| `upload` | `source` (local), `destination` (sandbox directory) | A shell command to run locally. |
+| `download` | `source` (sandbox), `destination` (local directory) | A shell command to run locally. |
 
 `execute` runs `/bin/sh -c` in a new sandbox for every call; only files persist. `stdout` and
 `stderr` are each cut at 1 MiB. A timeout gives `exit_code` 124. Without bubblewrap on the
 server it fails with `EXEC_FAILED`. A command is
 cancelled when its client disconnects. `glob` and `grep` skip directories that cannot be read and
 report the result as truncated.
+
+## Moving files
+
+The server cannot reach your machine, so `upload` and `download` transfer nothing themselves. Each
+returns a shell command that the agent runs with its local shell tool; the content goes directly
+between that command and the server, never through the model. The item keeps its name in the
+destination directory, and may be a file or a folder.
+
+- The command posts to the MCP address (`<public_url>/mcp?transfer=...`) with a Bearer credential
+  and `X-Project`, like an MCP request, so a gateway that lets MCP through lets it through, as long
+  as the gateway does not check the credential itself.
+- The credential is made for that one command: it works once, within 5 minutes, for that operation
+  only. Your access token is not in the command. It is checked again when the command runs, so
+  revoking it or losing a role stops the transfer.
+- It needs `sh` and `curl` (macOS or Linux), and `zip` or `unzip` for folders.
+- `upload` writes your own tree and HOME only. Shared content (`/shared`, shared skills, shared
+  HOME entries) is read-only to every tool, also for administrators: an agent acting wrongly must
+  not affect other users. Change it on the web page or with the [HTTP API](API.md).
+- A file of the same name is overwritten, and a folder of the same name is replaced as a whole:
+  what it held before and you did not upload is gone. Symbolic links in an uploaded folder are left
+  out; `.git/`, `__MACOSX/` and `.DS_Store` are skipped by the server. If any file cannot be read,
+  nothing is uploaded.
+- Downloading never overwrites: an existing local file or folder of that name makes it fail.
+- Uploads are limited to `limits.upload_mb`, folders to 2,000 entries. Folder downloads have the
+  limits of the [HTTP download](API.md).
 
 ## Skills
 

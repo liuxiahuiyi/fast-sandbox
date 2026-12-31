@@ -31,6 +31,7 @@ from fast_sandbox.services.maintenance import remove_stale_uploads
 from fast_sandbox.services.packing import PackService
 from fast_sandbox.services.projects import ProjectService
 from fast_sandbox.services.search import SearchService
+from fast_sandbox.services.tickets import TicketService
 from fast_sandbox.services.tree import TreeService
 from fast_sandbox.services.usage import Usage
 from fast_sandbox.services.workspace import Workspace
@@ -110,6 +111,7 @@ def create_application(config: Config) -> Application:
             workspace, max_bytes=limits.upload_mb * mb, shared_max_bytes=limits.shared_mb * mb
         ),
         packing=PackService(workspace, max_bytes=limits.upload_mb * mb),
+        tickets=TicketService(),
         execution=execution,
         projects=ProjectService(
             projects,

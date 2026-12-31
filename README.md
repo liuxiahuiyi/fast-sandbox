@@ -9,7 +9,7 @@ sandbox itself has not yet been exercised end to end on Linux.
 ## Features
 
 - MCP over Streamable HTTP: `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`,
-  `grep`, `execute`. Disable the built-in file tools of your agent framework to use them.
+  `grep`, `execute`, and `upload`/`download` between your machine and the sandbox. Disable the built-in file tools of your agent framework to use them.
 - Projects: one file tree per user and project; `execute` sees it as `/`. A user's HOME is the
   same in all projects.
 - Each project has a read-only shared directory and shared

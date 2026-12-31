@@ -290,10 +290,21 @@ usr  bin  sbin  lib  lib64  etc  dev  proc  shared
 | `grep` | `pattern`、`path`、`glob`、`output_mode` | 搜索文本。Python `re` 实现，在独立子进程中执行，超时即杀掉（10 秒），结果上限 1000 条。 |
 | `delete` | `file_path`、`recursive` | 删除文件或目录。受保留名与 skills 规则约束。 |
 | `execute` | `command`、`timeout`、`cwd` | 在沙箱内执行命令，见第 8 节。 |
+| `upload`、`download` | `source`、`destination` | 在用户本机与沙箱之间传文件或文件夹。返回一条在本机执行的命令，见下。 |
 
 路径参数均相对于租户根，以 `/` 开头。`/foo` 即租户根下的 `foo`。
 
 这些工具与 deepagents 内置文件工具同名。使用本服务的 agent 需关闭 deepagents 的内置工具。
+
+**本机传输**（`upload`、`download`）：服务端读不到用户本机，工具只返回一段 `sh` 命令，由智能体用本机 shell 执行，内容不经过模型。
+
+- 命令向 MCP 地址本身发请求（`POST <public_url>/mcp?transfer=upload|download`），请求头与 MCP 请求相同（`Authorization: Bearer`、`X-Project`），能放行 MCP 且不校验令牌内容的网关也能放行传输。
+- 凭据是一次性的传输票据（`fst_` 开头），不是用户的访问令牌：5 分钟内有效、只能用一次、只能做签发时指定的那一个操作（方向、路径、名称都记在服务端，请求改不了）。使用时用原凭据重新认证并重新进入项目，令牌撤销或过期、角色被移除、项目被删除重建都会使其失败。票据只存内存（按哈希），每个租户最多 20 张未使用的，重启即失效。
+- `source` 是文件还是文件夹由命令在本机判断（上传），或由服务端判断（下载）。`destination` 是目标目录，名称保持不变。
+- 上传只能写个人目录和个人 HOME，需要 `files.write`。三类共享内容对所有 MCP 工具只读，管理员的令牌也一样：智能体出错不能影响其他用户。共享内容在网页或 HTTP 接口上修改。注意这只约束工具，持有管理员访问令牌的程序仍可直接调 HTTP 接口。
+- 同名文件覆盖，同名文件夹整体替换。文件夹在本机完整打包后才发送，有读不了的内容则什么都不传。
+- 下载能读到的都能下，需要 `files.read`；本机已有同名项时拒绝，解压完成后再移动到位。
+- 上限与网页上传下载相同。传输不经过 `/mcp` 的大请求体限制。
 
 `grep` 放在子进程中，是因为病态正则的回溯无法在进程内中断，会卡住整个服务。子进程使用与文件工具相同的路径 jail，并限制内存。UI 与其他请求不受影响。
 
@@ -715,7 +726,7 @@ pasta --config-net --ipv4-only --no-map-gw --quiet \
 
 | 端点 | 方法 | 用途 |
 |---|---|---|
-| `/mcp` | POST、GET、DELETE | MCP Streamable HTTP。请求头 `X-Project` 指定项目（第 21.6 节）。 |
+| `/mcp` | POST、GET、DELETE | MCP Streamable HTTP。请求头 `X-Project` 指定项目（第 21.6 节）。带 `transfer` 查询参数的 POST 是文件传输。 |
 | `/healthz` | GET | 存活检查，无认证。 |
 | `/home` | GET | 浏览器 UI 静态页。 |
 | `/api/v1/...` | GET、POST | UI 使用的 JSON 接口，见第 11 节。 |

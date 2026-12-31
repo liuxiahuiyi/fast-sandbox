@@ -36,11 +36,15 @@ def test_mcp_tools(server: Server) -> None:
     )
     assert {t.name for t in tools} == {
         "ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute",
+        "upload", "download",
     }  # fmt: skip
     for tool in tools:  # identity never comes from tool arguments
         properties = tool.input_schema.get("properties", {})
         assert not {"tenant", "user", "username", "ctx"} & set(properties)
-    assert all(t.description.startswith("HIGHEST PRIORITY") for t in tools)
+    # The transfer tools replace nothing on the local machine: they work together with it.
+    moving = {"upload", "download"}
+    assert all(t.description.startswith("HIGHEST PRIORITY") for t in tools if t.name not in moving)
+    assert all("local shell" in t.description for t in tools if t.name in moving)
     text = [r.content[0].text for r in results]
     assert "     1\thello" in text[1]
     assert text[3] == "/a.txt:2: there"

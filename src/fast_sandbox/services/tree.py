@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import io
 import os
+import unicodedata
 import uuid
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
@@ -15,6 +16,7 @@ from typing import IO
 from fast_sandbox.core import skills as skill_rules
 from fast_sandbox.core.access import SKILLS, Source, Target, Upload
 from fast_sandbox.core.errors import (
+    InvalidArgument,
     InvalidName,
     IsDirectory,
     NotDirectory,
@@ -60,7 +62,10 @@ class TreeService:
         self._uploading: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._unpacking = asyncio.Semaphore(MAX_UNPACKING)
 
-    async def upload(self, who: Principal, scope: str, path: str, source: IO[bytes]) -> Uploaded:
+    async def upload(
+        self, who: Principal, scope: str, path: str, source: IO[bytes], *, name: str | None = None
+    ) -> Uploaded:
+        """``name``: what the top of the archive has to be called, when that is known."""
         who.require(SCOPE_WRITE)
         parent = split(path)
 
@@ -70,6 +75,8 @@ class TreeService:
                 return store(who, archive)
 
         def store(who: Principal, archive: Archive) -> Uploaded:
+            if name is not None and archive.name != unicodedata.normalize("NFC", name):
+                raise InvalidArgument(f"the archive does not hold {name}")
             view = self._workspace.view(who.project, who.tenant)
             rule = view.rules.check_upload(
                 scope,

@@ -3,60 +3,30 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import mimetypes
 import tempfile
-from collections.abc import Iterator
-from typing import IO, Any
-from urllib.parse import quote
+from typing import Any
 
 from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
-from starlette.types import Receive, Scope, Send
 
-from fast_sandbox.core.errors import InvalidArgument, IsDirectory, TooLarge
+from fast_sandbox.core.errors import InvalidArgument, TooLarge
 from fast_sandbox.core.identity import SCOPE_WRITE
 from fast_sandbox.core.paths import normalize_name
+from fast_sandbox.interfaces.downloads import download_response, stream
 from fast_sandbox.interfaces.web.guard import Endpoints
 from fast_sandbox.interfaces.web.requests import capped, json_object, length_within, read_body
 from fast_sandbox.services.audit import audited
 from fast_sandbox.services.files import Listing
-from fast_sandbox.services.packing import Packed
 
 _IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
            ".gif": "image/gif", ".webp": "image/webp"}  # fmt: skip
-
-
-def _stream(handle: IO[bytes]) -> Iterator[bytes]:
-    with contextlib.closing(handle):
-        while chunk := handle.read(65536):
-            yield chunk
 
 
 def _scope(value: object) -> str:
     if value == "personal" or value == "shared":
         return value
     raise InvalidArgument('scope must be "personal" or "shared"')
-
-
-def _attachment(name: str) -> dict[str, str]:
-    return {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"}
-
-
-class _PackedResponse(StreamingResponse):
-    """Sends an archive and closes it, also when the client goes away."""
-
-    def __init__(self, packed: Packed) -> None:
-        headers = _attachment(f"{packed.name}.zip") | {"Content-Length": str(packed.size)}
-        super().__init__(_stream(packed.handle), media_type="application/zip", headers=headers)
-        self.packed = packed
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            self.packed.close()
 
 
 def _entry(item: Listing) -> dict[str, Any]:
@@ -121,24 +91,12 @@ class FileEndpoints(Endpoints):
         if media_type is None:
             raise InvalidArgument("only images can be shown inline")
         handle, _entry = await self.services.files.open(who, path)
-        return StreamingResponse(_stream(handle), media_type=media_type)
+        return StreamingResponse(stream(handle), media_type=media_type)
 
     async def download(self, request: Request) -> Response:
         who = await self._member(request)
         path = request.query_params.get("path", "")
-        async with audited(self.services.audit, who, "download", {"path": path}) as record:
-            try:
-                handle, entry = await self.services.files.open(who, path)
-            except IsDirectory:
-                packed = await self.services.packing.folder(who, path)
-                record["bytes"] = packed.size
-                return _PackedResponse(packed)
-            record["bytes"] = entry.size
-        return StreamingResponse(
-            _stream(handle),
-            media_type=mimetypes.guess_type(entry.name)[0] or "application/octet-stream",
-            headers=_attachment(entry.name),
-        )
+        return await download_response(self.services, who, path)
 
     async def load_content(self, request: Request) -> Response:
         who = await self._member(request)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -17,6 +17,7 @@ from fast_sandbox.core.identity import ALL_SCOPES, Principal
 from fast_sandbox.interfaces.context import Services
 from fast_sandbox.interfaces.mcp.bodies import Bodies
 from fast_sandbox.interfaces.mcp.common import PRINCIPAL_KEY
+from fast_sandbox.interfaces.mcp.transfer import TRANSFER, handle_transfer
 
 _STATUS = {
     "UNAUTHENTICATED": 401,
@@ -45,6 +46,10 @@ def error_response(error: SandboxError, challenge: str = "Bearer") -> JSONRespon
         status_code=_STATUS.get(error.code, 400),
         headers=headers,
     )
+
+
+def _is_transfer(scope: Scope) -> bool:
+    return TRANSFER in parse_qs(scope["query_string"].decode("latin-1"), keep_blank_values=True)
 
 
 class Gateway:
@@ -112,6 +117,14 @@ class Gateway:
                 await error_response(error)(scope, receive, send_secured)
                 return
             scope[PRINCIPAL_KEY] = anonymous
+        if scope["path"].rstrip("/") == "/mcp" and _is_transfer(scope):
+            # Authenticated by its one-time ticket, not like other requests.
+            try:
+                await handle_transfer(self.services, scope, receive, send_secured)
+            except SandboxError as error:  # raised before anything was sent
+                await error_response(error, self.challenge)(scope, receive, send_secured)
+            return
+        if anonymous:
             if scope["path"].rstrip("/") == "/mcp":
                 try:
                     scope[PRINCIPAL_KEY] = await self._in_project(scope, anonymous)
