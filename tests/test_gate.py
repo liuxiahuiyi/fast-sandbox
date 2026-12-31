@@ -33,7 +33,7 @@ def member_body(role: str) -> bytes:
 
 def test_a_removed_administrator_cannot_finish_a_held_request(server: Server) -> None:
     alice, boss = User(server, "alice"), User(server, "boss")
-    boss.create("alpha")
+    boss.owns("alpha")
     boss.send("PUT", "projects/alpha/members/alice", json={"role": "admin"})
     held = Held(
         alice, "PUT", "projects/alpha/members/mallory", member_body("admin"), "application/json"
@@ -48,7 +48,7 @@ def test_a_demoted_administrator_cannot_upload_shared_content(
     server: Server, auto_join: bool
 ) -> None:
     alice, boss = User(server, "alice"), User(server, "boss")
-    boss.create("alpha", auto_join)
+    boss.owns("alpha", auto_join)
     boss.send("PUT", "projects/alpha/members/alice", json={"role": "admin"})
     body = pack(skill("planted"))
     held = Held(
@@ -60,11 +60,11 @@ def test_a_demoted_administrator_cannot_upload_shared_content(
 
 
 def test_a_held_request_does_not_reach_a_new_project_of_the_same_name(server: Server) -> None:
-    alice, boss = User(server, "alice"), User(server, "boss")
-    alice.create("alpha")
+    alice = User(server, "alice")
+    alice.owns("alpha")
     held = Held(alice, "POST", "projects/alpha/dirs", b'{"path": "/planted"}', "application/json")
     assert alice.send("DELETE", "projects/alpha").status_code == 200
-    assert boss.create("alpha").status_code == 201
+    assert User(server, "root").create("alpha").status_code == 201
     assert held.finish() == 404
     assert not (project_dir(server.base, "alpha") / "tenants" / "alice").exists()
 
@@ -149,7 +149,7 @@ def test_rights_follow_the_current_role(tmp_path: Path) -> None:
 def test_turning_auto_join_off_waits_for_joins_in_progress(server: Server) -> None:
     async def scenario() -> None:
         services = server.application.services
-        alice = Principal("alice", "alice", ALL_SCOPES, "ui")
+        alice = Principal("alice", "alice", ALL_SCOPES, "ui", admin=True)
         await services.projects.create(alice, "alpha", True)
         inside = await services.projects.enter(alice, "alpha")
         async with services.projects._lock:  # a join holds it
@@ -158,6 +158,8 @@ def test_turning_auto_join_off_waits_for_joins_in_progress(server: Server) -> No
             assert not change.done()
         await change
         with pytest.raises(errors.NotFound):
-            await services.projects.enter(replace(alice, tenant="bob", username="bob"), "alpha")
+            await services.projects.enter(
+                replace(alice, tenant="bob", username="bob", admin=False), "alpha"
+            )
 
     asyncio.run(scenario())

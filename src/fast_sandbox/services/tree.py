@@ -1,9 +1,10 @@
-"""Upload a whole folder and remove content, in the caller's tree or in shared content."""
+"""Upload folders and shared files, and remove content, in the caller's tree or in shared."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import uuid
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
@@ -22,12 +23,14 @@ from fast_sandbox.core.errors import (
     SandboxError,
     SkillInvalid,
     SkillLayout,
+    TooLarge,
 )
 from fast_sandbox.core.identity import SCOPE_WRITE, Principal
 from fast_sandbox.core.paths import MAX_DEPTH, TEMP_PREFIX, join, split
-from fast_sandbox.ports.files import FileTree, Parts
+from fast_sandbox.ports.files import FileTree, Parts, Written
 from fast_sandbox.services.archive import Archive, read_zip
 from fast_sandbox.services.concurrency import run_to_completion
+from fast_sandbox.services.files import collect_skill_md
 from fast_sandbox.services.replace import discard, swap
 from fast_sandbox.services.skills import validate_skill_md
 from fast_sandbox.services.view import TenantView
@@ -108,10 +111,81 @@ class TreeService:
         if scope == "personal":
             lock = self._workspace.lock(who.tenant)
         else:
-            home = split(self._workspace.home)
-            lock = self._shared_locks["" if parent[: len(home)] == home else who.project]
+            lock = self._shared_lock(who.project, parent)
         async with self._slot(who.tenant, lock), self._workspace.gate.use(who) as current:
             return await run_to_completion(lambda: _writable(lambda: work(current)))
+
+    async def upload_file(
+        self,
+        who: Principal,
+        path: str,
+        name: str,
+        source: IO[bytes],
+        *,
+        overwrite: bool,
+        max_bytes: int,
+    ) -> Written:
+        """Put one file into shared content, in the directory ``path``. The caller's own files
+        are written with ``FileService.write``.
+        """
+        who.require(SCOPE_WRITE)
+        parent = split(path)
+        split(join((*parent, name)))  # the limits on a whole path
+
+        def work(who: Principal) -> Written:
+            view = self._workspace.view(who.project, who.tenant)
+            target, rule = view.rules.check_shared_file(
+                parent, name, admin=who.admin, project_admin=who.project_admin
+            )
+            tree = view.location(target).tree
+            if rule.requires_skill:
+                try:
+                    tree.stat((rule.requires_skill, skill_rules.SKILL_FILE))
+                except NotFound:
+                    raise SkillInvalid("upload the skill with its SKILL.md first") from None
+            size = source.seek(0, os.SEEK_END)
+            source.seek(0)
+            if size > max_bytes:
+                raise TooLarge(f"content is larger than {max_bytes} bytes")
+            chunks = iter(lambda: source.read(65536), b"")
+            if rule.skill_md_of:
+                content = collect_skill_md(chunks)
+                validate_skill_md(rule.skill_md_of, content)
+                chunks = iter([content])
+            private = target.source is Source.SHARED_HOME
+            if not private:  # only system administrators write there
+                replaced = 0
+                with contextlib.suppress(NotFound):
+                    current = tree.stat(target.parts)
+                    replaced = current.size if current.kind == "file" else 0
+                self._require_shared_room(view, size - replaced)
+            self._make_parents(tree, target.parts, private)
+            written = tree.write(
+                target.parts,
+                chunks,
+                overwrite=overwrite,
+                executable=rule.executable,
+                private=private,
+                max_bytes=max_bytes,
+            )
+            view.catalog.invalidate()
+            view.catalog.shared_skills(fresh=True)  # here, so readers do not wait
+            return written
+
+        lock = self._shared_lock(who.project, parent)
+        async with lock, self._workspace.gate.use(who) as current:
+            return await run_to_completion(lambda: _writable(lambda: work(current)))
+
+    def _shared_lock(self, project: str, parent: Parts) -> asyncio.Lock:
+        """Serializes changes to a project's shared content, or to the shared HOME."""
+        home = split(self._workspace.home)
+        return self._shared_locks["" if parent[: len(home)] == home else project]
+
+    @staticmethod
+    def _make_parents(tree: FileTree, final: Parts, private: bool) -> None:
+        for depth in range(1, len(final)):
+            with contextlib.suppress(SandboxError):
+                tree.mkdir(final[:depth], parents=False, private=private)
 
     @contextlib.asynccontextmanager
     async def _slot(self, tenant: str, lock: asyncio.Lock) -> AsyncIterator[None]:
@@ -208,9 +282,7 @@ class TreeService:
         final = rule.target.parts
         parent = final[:-1]
         private = rule.target.source is Source.SHARED_HOME
-        for depth in range(1, len(parent) + 1):
-            with contextlib.suppress(SandboxError):
-                tree.mkdir(parent[:depth], parents=False, private=private)
+        self._make_parents(tree, final, private)
         try:
             existing = tree.stat(final).kind
         except NotFound:

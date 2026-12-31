@@ -188,7 +188,9 @@ class LocalTree:
             return os.open(name, _DIR, dir_fd=fd)
         except PermissionError:
             raise ReadOnly(_DENIED) from None
-        except OSError:
+        except FileNotFoundError:  # it may be back by now: replaced while being opened
+            raise NotFound from None
+        except OSError as error:
             info = _lstat(fd, name)
             if info is None:
                 raise NotFound from None
@@ -196,6 +198,8 @@ class LocalTree:
                 raise PathEscape from None
             if not stat.S_ISDIR(info.st_mode):
                 raise NotDirectory from None
+            if error.errno in (errno.ENOTDIR, errno.ELOOP):  # it was something else just now
+                raise NotFound from None
             raise
 
     @contextlib.contextmanager

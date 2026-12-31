@@ -10,6 +10,7 @@ from fast_sandbox.ports.identity import IdentityProvider
 from fast_sandbox.services.authentication import BearerAuthenticator, SessionService, TokenService
 from fast_sandbox.services.execution import ExecutionService
 from fast_sandbox.services.files import FileService
+from fast_sandbox.services.packing import PackService
 from fast_sandbox.services.projects import ProjectService
 from fast_sandbox.services.search import SearchService
 from fast_sandbox.services.tree import TreeService
@@ -20,6 +21,7 @@ class Services:
     files: FileService
     search: SearchService
     tree: TreeService
+    packing: PackService
     execution: ExecutionService
     projects: ProjectService
     bearer: BearerAuthenticator

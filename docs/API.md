@@ -81,7 +81,7 @@ Ends the session. Returns `{}`.
 | Endpoint | Who | Purpose |
 |---|---|---|
 | `GET /api/v1/projects` | session or Bearer | Projects you have a role in; system administrators see all |
-| `POST /api/v1/projects` | session | Create. Body `{"name": "demo", "auto_join": true}` |
+| `POST /api/v1/projects` | system admin, session | Create. Body `{"name": "demo", "auto_join": true}` |
 | `GET /api/v1/projects/{project}` | member | The project and your role |
 | `POST /api/v1/projects/{project}/join` | session | Join a project with `auto_join` |
 | `PATCH /api/v1/projects/{project}` | project admin | Body `{"auto_join": false}` |
@@ -95,7 +95,8 @@ Ends the session. Returns `{}`.
 ```
 
 - Names match `^[a-z][a-z0-9_-]{0,62}$` and cannot be changed. An existing name returns `409`.
-  A user may create `limits.projects_per_user` projects.
+  Only system administrators (`auth.admins`) may create projects; others get `403`. Each may
+  create `limits.projects_per_user`.
 - The creator is a project administrator. System administrators may do everything a project
   administrator may, in every project.
 - With `auto_join`, a user without a role becomes a member on first use of the project through
@@ -156,11 +157,24 @@ Image bytes for inline display (`png`, `jpg`, `jpeg`, `gif`, `webp` only).
 
 The file as an attachment.
 
-### `POST .../upload?path=/dir&overwrite=false`
+For a folder the answer is a zip archive with the folder at its top, holding what you would
+see in it. Symbolic links and special files are left out. The files may be at most
+`limits.upload_mb` before compression (`413`), with at most 10,000 files and folders. At most two
+of your folder downloads can be unfinished at a time (`507`). The download is refused (`403`) if
+a folder in it cannot be read, and with `409` if it is replaced while being packed and a retry
+still misses files. Files added or removed meanwhile may or may not be included.
+
+### `POST .../upload?path=/dir&overwrite=false&scope=personal`
 
 `multipart/form-data` with one file in the field `file`. A `Content-Length` header is
 required. The file name is taken from the part. Returns `201` with `path` and `size`. An
 existing file returns `409` unless `overwrite=true`. Maximum size: `limits.upload_mb`.
+
+`scope=shared` puts the file into shared content instead of your own tree: `/shared` or `/skills`
+for a project or system administrator, the shared HOME for a system administrator. The skill rules
+are those of your own skills, so a file directly in `/skills` or in a skill folder (other than
+`SKILL.md`) is refused, and files can be added to a skill only once it has a `SKILL.md`. It counts
+towards `limits.shared_mb`.
 
 ### `POST .../dirs`
 

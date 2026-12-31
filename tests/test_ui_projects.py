@@ -58,8 +58,26 @@ def test_without_a_project_only_tokens_work(start: Start) -> None:
     expect(page.locator("#token-command")).to_contain_text('--header "X-Project: <project>"')
 
 
+@pytest.mark.parametrize("system_admin", [False, True])
+def test_only_system_administrators_are_offered_to_create(start: Start, system_admin: bool) -> None:
+    ui, _ = start(system_admin=system_admin)
+    button = ui.page.locator("#project-new")
+    message = ui.page.locator("#no-project")
+    expect(button).to_be_visible()
+    expect(ui.page.locator("#project-join")).to_be_enabled()
+    if system_admin:
+        expect(button).to_be_enabled()
+        expect(button).to_have_attribute("title", "")
+        expect(message).to_contain_text("需要先创建或者加入已有项目")
+    else:
+        expect(button).to_be_disabled()
+        expect(button).to_have_attribute("title", "只有系统管理员可以创建项目")
+        expect(message).to_contain_text("创建项目请联系系统管理员")
+        expect(ui.page.locator("#project-form")).to_be_hidden()
+
+
 def test_creating_a_project(start: Start) -> None:
-    ui, server = start({"taken": None})
+    ui, server = start({"taken": None}, system_admin=True)
     page = ui.page
     form = page.locator("#project-form")
     expect(form).to_be_hidden()
@@ -78,7 +96,7 @@ def test_creating_a_project(start: Start) -> None:
     page.fill('#project-form input[name="name"]', "mine")
     page.uncheck('#project-form input[name="auto_join"]')
     page.locator("#project-form .ov-button--primary").click()
-    expect_projects(ui, "mine", selected="mine")
+    expect_projects(ui, "demo", "mine", "taken", selected="mine")  # an administrator sees all
     expect(form).to_be_hidden()
     expect(ui.row("tmp")).to_be_visible()
     expect(page.locator("#settings-tab")).to_be_visible()
@@ -238,9 +256,32 @@ def test_a_project_administrator_shares_within_the_project(start: Start, tmp_pat
     expect(ui.row("team")).to_have_count(0)
     assert "项目成员" in ui.dialogs[-1]
 
+    pick(ui, "upload-input", "notes.txt", tmp_path)
+    expect(ui.row("notes.txt")).to_contain_text("只读")
+    assert (project_dir(server.base, "alpha") / "shared" / "notes.txt").exists()
+    ui.accept = False
+    pick(ui, "upload-input", "declined.txt", tmp_path)
+    page.wait_for_timeout(300)
+    assert "declined.txt" in ui.dialogs[-1]
+    assert not (project_dir(server.base, "alpha") / "shared" / "declined.txt").exists()
+    ui.accept = True
+
+    # Elsewhere a file stays the user's own unless shared is ticked.
+    page.locator("#breadcrumb button").first.click()
+    ui.row("skills").locator("td button").first.click()
+    expect(box).not_to_be_checked()
+    box.check()
+    pick(ui, "upload-input", "loose.md", tmp_path)
+    notice(ui, "may only contain skill directories")
+
     # The shared HOME is for system administrators only.
     open_home(ui)
     expect(page.locator("#shared-option")).to_be_hidden()
+
+
+def pick(ui: Ui, control: str, name: str, tmp_path: Path) -> None:
+    write(tmp_path / name, "content")
+    ui.page.locator(f"#{control}").set_input_files(tmp_path / name)
 
 
 def open_home(ui: Ui) -> None:

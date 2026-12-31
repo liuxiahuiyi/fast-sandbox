@@ -50,6 +50,14 @@ def test_turning_never_expiring_tokens_off_keeps_existing_ones(tmp_path: Path) -
     asyncio.run(run())
 
 
+def test_the_sample_user_is_a_system_administrator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dev_local, "BASE", tmp_path / "base")
+    monkeypatch.setattr(dev_local, "OVERRIDES", tmp_path / "absent.toml")
+    assert "alice" in dev_local.prepare().auth.admins
+
+
 def test_the_sample_project_is_created_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -24,7 +24,7 @@ def test_a_failed_deletion_leaves_the_project_as_it_was(
     server: Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     alice = User(server, "alice")
-    alice.create("alpha")
+    alice.owns("alpha")
     alice.put("alpha", "/keep.txt")
     layout = server.application.services.files.workspace._layout
 
@@ -41,15 +41,15 @@ def test_a_failed_deletion_leaves_the_project_as_it_was(
 def test_files_without_a_record_are_neither_handed_over_nor_deleted(server: Server) -> None:
     secret = project_dir(server.base, "ghost") / "shared" / "secret.txt"
     write(secret, "old")
-    alice = User(server, "alice")
-    refused = alice.create("ghost")
+    root = User(server, "root")
+    refused = root.create("ghost")
     assert refused.status_code == 409 and "earlier project" in refused.text
-    assert secret.read_text() == "old" and "ghost" not in alice.projects()
+    assert secret.read_text() == "old" and "ghost" not in root.projects()
 
 
 def test_empty_folders_of_an_interrupted_creation_are_reused(server: Server) -> None:
     (project_dir(server.base, "half") / "shared" / "deep").mkdir(parents=True)
-    assert User(server, "alice").create("half").status_code == 201
+    assert User(server, "root").create("half").status_code == 201
 
 
 def test_what_cannot_be_erased_is_erased_at_the_next_start(

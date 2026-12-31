@@ -12,7 +12,7 @@ import yaml
 
 from fast_sandbox.core import skills as rules
 from fast_sandbox.core.errors import SandboxError, SkillInvalid
-from fast_sandbox.core.paths import MAX_DEPTH, TEMP_PREFIX
+from fast_sandbox.core.paths import MAX_DEPTH, TEMP_PREFIX, printable
 from fast_sandbox.ports.files import FileTree, Parts
 
 log = logging.getLogger(__name__)
@@ -30,6 +30,12 @@ def validate_skill_md(name: str, content: bytes) -> None:
 
 def check_skill(tree: FileTree, parts: Parts) -> str | None:
     """Return why the directory at ``parts`` is not a usable skill, or None."""
+    problem = _problem(tree, parts)
+    # It can name a file whose name is not valid UTF-8, which cannot be sent or printed as is.
+    return printable(problem) if problem else None
+
+
+def _problem(tree: FileTree, parts: Parts) -> str | None:
     name = parts[-1]
     try:
         if not rules.is_skill_name(name):

@@ -92,6 +92,9 @@ class ProjectService:
     # -- management ------------------------------------------------------------
 
     async def create(self, who: Principal, name: str, auto_join: bool) -> Membership:
+        """Make a project administered by the caller, who must be a system administrator."""
+        if not who.admin:
+            raise PermissionDenied("only system administrators may create projects")
         if not is_tenant_name(name):
             raise InvalidArgument(
                 "project names start with a lowercase letter and use a-z, 0-9, _ and -"

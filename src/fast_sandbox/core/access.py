@@ -122,9 +122,22 @@ class PathRules:
     def check_file(self, parts: Parts) -> tuple[Target, FileWrite]:
         if self.is_required_directory(parts):
             raise IsDirectory
-        target = self.writable(parts)
+        return self.writable(parts), self._file_rules(parts)
+
+    def check_shared_file(
+        self, parent: Parts, name: str, *, admin: bool, project_admin: bool
+    ) -> tuple[Target, FileWrite]:
+        """Uploading one file into shared content. It has to satisfy the same skill rules as a
+        file of the caller's own, and needs the rights that uploading a folder there needs.
+        """
+        final = (*parent, name)
+        self._require_shared_rights(parent, admin=admin, project_admin=project_admin)
+        self._require_uploadable(final)
+        return self._shared_target(parent, final), self._file_rules(final)
+
+    def _file_rules(self, parts: Parts) -> FileWrite:
         if parts[0] != SKILLS:
-            return target, FileWrite()
+            return FileWrite()
         if len(parts) == 2:
             raise SkillLayout("/skills may only contain skill directories")
         name = parts[1]
@@ -133,10 +146,10 @@ class PathRules:
         if parts[2] == skills.SKILL_FILE:
             if len(parts) != 3:
                 raise SkillLayout("SKILL.md must be a file")
-            return target, FileWrite(skill_md_of=name)
+            return FileWrite(skill_md_of=name)
         if parts[2] not in skills.SKILL_SUBDIRS or len(parts) == 3:
             raise SkillLayout("a skill contains SKILL.md, scripts/, references/ and assets/")
-        return target, FileWrite(requires_skill=name, executable=parts[2] == "scripts")
+        return FileWrite(requires_skill=name, executable=parts[2] == "scripts")
 
     def check_directory(self, parts: Parts) -> tuple[Target, str | None]:
         """Return the target and the skill that must already exist, if any."""
@@ -167,28 +180,13 @@ class PathRules:
         if scope not in ("personal", "shared"):
             raise InvalidArgument('scope must be "personal" or "shared"')
         final = (*parent, name)
-        depth = len(self.home)
-        in_home = parent[:depth] == self.home
-        if scope == "shared" and not (admin or (project_admin and not in_home)):
-            raise PermissionDenied("only administrators may change this shared content")
-        if self.is_required_directory(final) or final == (SHARED,) or final[0] in RESERVED_NAMES:
-            raise Protected
-        if any(part.startswith(TEMP_PREFIX) for part in final):
-            raise InvalidName
+        if scope == "shared":
+            self._require_shared_rights(parent, admin=admin, project_admin=project_admin)
+        self._require_uploadable(final)
         if is_file and not (scope == "shared" and parent == self.home):
             raise InvalidArgument("the archive must contain one folder")
-        if scope == "personal":
-            target = self.writable(final)
-        elif final[0] == SHARED:
-            target = Target(Source.SHARED, final[1:])
-        elif final[0] == SKILLS:
-            target = Target(Source.SHARED_SKILL, final[1:])
-        elif in_home:
-            if parent != self.home and final[depth] not in self.shared_home:
-                raise NotFound(f"no shared HOME entry: {final[depth]}")
-            target = Target(Source.SHARED_HOME, final[depth:])
-        else:
-            raise InvalidArgument("shared uploads go to /shared, /skills or HOME")
+        personal = scope == "personal"
+        target = self.writable(final) if personal else self._shared_target(parent, final)
         if final[0] != SKILLS:
             return Upload(target, path=final)
         if not skills.is_skill_name(final[1]):
@@ -198,6 +196,30 @@ class PathRules:
         if final[2] not in skills.SKILL_SUBDIRS:
             raise SkillLayout("a skill contains SKILL.md, scripts/, references/ and assets/")
         return Upload(target, requires_skill=final[1], path=final)
+
+    def _require_shared_rights(self, parent: Parts, *, admin: bool, project_admin: bool) -> None:
+        in_home = parent[: len(self.home)] == self.home
+        if not (admin or (project_admin and not in_home)):
+            raise PermissionDenied("only administrators may change this shared content")
+
+    def _require_uploadable(self, final: Parts) -> None:
+        if self.is_required_directory(final) or final == (SHARED,) or final[0] in RESERVED_NAMES:
+            raise Protected
+        if any(part.startswith(TEMP_PREFIX) for part in final):
+            raise InvalidName
+
+    def _shared_target(self, parent: Parts, final: Parts) -> Target:
+        """Where ``final``, uploaded into ``parent``, is stored in shared content."""
+        if final[0] == SHARED:
+            return Target(Source.SHARED, final[1:])
+        if final[0] == SKILLS:
+            return Target(Source.SHARED_SKILL, final[1:])
+        depth = len(self.home)
+        if parent[:depth] != self.home:
+            raise InvalidArgument("shared uploads go to /shared, /skills or HOME")
+        if parent != self.home and final[depth] not in self.shared_home:
+            raise NotFound(f"no shared HOME entry: {final[depth]}")
+        return Target(Source.SHARED_HOME, final[depth:])
 
     def check_remove(self, parts: Parts, *, admin: bool, project_admin: bool) -> Target:
         """Removing what the caller sees at ``parts``; shared content needs an administrator."""

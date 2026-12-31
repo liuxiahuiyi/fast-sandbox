@@ -13,11 +13,14 @@ from typing import Any
 
 import pytest
 
+from fast_sandbox.adapters.filesystem import jail
 from fast_sandbox.core import errors
 from fast_sandbox.core.paths import MAX_DEPTH
+from fast_sandbox.ports.files import Entry
 from fast_sandbox.services import skills as skills_module
 from fast_sandbox.services.view import TenantView
 from tests.conftest import (
+    SKILL,
     Server,
     free_port,
     make_config,
@@ -221,3 +224,31 @@ def test_listing_goes_on_while_a_shared_entry_is_replaced(
         await search_of(files).glob(ALICE, "**", "/")
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("where", ["", "scripts"])
+def test_a_file_name_that_is_not_utf8_does_not_break_the_listing(
+    server: Server, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Only a command can create such a name, and only on Linux."""
+    client, headers = sign_in(server, "alice")
+    base = "/api/v1/projects/demo"
+    made = client.post(f"{base}/dirs", json={"path": "/tmp/x"}, headers=headers)
+    assert made.status_code == 201, made.text
+    folder = project_dir(server.base) / "tenants" / "alice" / "skills" / "aa"
+    (folder / "scripts").mkdir(parents=True)
+    (folder / "SKILL.md").write_text(SKILL.format(name="aa"))
+    listdir = jail.LocalTree.listdir
+
+    def with_bad_name(tree: jail.LocalTree, parts: Any) -> Any:
+        found = listdir(tree, parts)
+        inside = ("skills", "aa", where) if where else ("skills", "aa")
+        if parts == inside:
+            found = [*found, Entry("bad\udcff", "other" if where else "file", 0, 0)]
+        return found
+
+    monkeypatch.setattr(jail.LocalTree, "listdir", with_bad_name)
+    answer = client.get(f"{base}/list", params={"path": "/skills"})
+    assert answer.status_code == 200, answer.text
+    problems = {e["name"]: e["problem"] for e in answer.json()["entries"]}
+    assert "bad\ufffd" in problems["aa"]

@@ -260,7 +260,7 @@ class FileService:
                 if entry.name in view.shared_skill_names or entry.kind != "dir":
                     continue
                 if problem := check_skill(view.own, (SKILLS, entry.name)):
-                    problems[entry.name] = problem
+                    problems[printable(entry.name)] = problem  # as it is listed
             return problems
 
         return await self.workspace.read(who, work)
@@ -280,7 +280,7 @@ class FileService:
         if rule.requires_skill:
             _require_skill(view, rule.requires_skill)
         if rule.skill_md_of:
-            content = _collect(chunks, skill_rules.MAX_SKILL_MD_BYTES)
+            content = collect_skill_md(chunks)
             validate_skill_md(rule.skill_md_of, content)
             chunks = [content]
         location = view.location(target)
@@ -344,11 +344,11 @@ def _missing(tree: FileTree, parts: Parts) -> int:
     return missing
 
 
-def _collect(chunks: Iterable[bytes], limit: int) -> bytes:
+def collect_skill_md(chunks: Iterable[bytes]) -> bytes:
     data = bytearray()
     for chunk in chunks:
         data += chunk
-        if len(data) > limit:
+        if len(data) > skill_rules.MAX_SKILL_MD_BYTES:
             raise TooLarge("SKILL.md is larger than 1 MiB")
     return bytes(data)
 

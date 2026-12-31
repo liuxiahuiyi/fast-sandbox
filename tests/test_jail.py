@@ -207,3 +207,29 @@ def test_a_file_that_becomes_a_socket_while_opened(
 @pytest.fixture
 def server(tmp_path: Path) -> Iterator[Server]:
     yield from serve(make_config(tmp_path, free_port()), tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (errno.ENOENT, errors.NotFound),
+        (errno.ENOTDIR, errors.NotFound),
+        (errno.ELOOP, errors.NotFound),
+        (errno.EMFILE, OSError),
+    ],
+)
+def test_a_folder_replaced_while_it_is_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, expected: type[Exception]
+) -> None:
+    """The open fails, and a folder is there again when it is looked at."""
+    (tmp_path / "d").mkdir()
+    open_ = os.open
+
+    def raced(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if path == "d":
+            raise OSError(code, "replaced just now")
+        return open_(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", raced)
+    with pytest.raises(expected):
+        jail.LocalTree(str(tmp_path)).listdir(("d",))

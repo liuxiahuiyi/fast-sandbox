@@ -82,6 +82,7 @@ def prepare() -> Config:
         "server": {"listen": f"127.0.0.1:{PORT}", "public_url": URL},
         "tenancy": {"workspace_root": BASE / "workspace", "tenant_home_root": BASE / "home"},
         "sandbox": {"allow_degraded": ["proc", "network", "limits"]},
+        "auth": {"admins": ["alice"]},  # so that projects can be created on the page
         # Never contacted: the session below replaces the login.
         "ui": {"login": "oidc", "oidc_issuer": "https://idp.invalid", "oidc_client_id": "dev"},
         "database": {"url": f"sqlite:///{BASE}/db/fs.db"},
@@ -103,7 +104,7 @@ async def local_token(tokens: TokenService) -> str:
 
 async def sample_project(projects: ProjectService) -> None:
     """The project of the samples, administered by alice."""
-    alice = Principal("alice", "alice", ALL_SCOPES, "ui")
+    alice = Principal("alice", "alice", ALL_SCOPES, "ui", admin=True)
     with contextlib.suppress(AlreadyExists):
         await projects.create(alice, PROJECT, auto_join=True)
     # After creating: a project cannot be created over existing files.

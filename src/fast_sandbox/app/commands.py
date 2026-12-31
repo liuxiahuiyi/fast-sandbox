@@ -51,7 +51,9 @@ def create_project(config: Config, user: str, name: str, *, auto_join: bool) -> 
             audit,
             per_user=config.limits.projects_per_user,
         )
-        who = Principal(tenant_for(user), user, ALL_SCOPES, "cli", project=name)
+        # Whoever can run this on the server acts as a system administrator; ``user`` is the one
+        # who will administer the project.
+        who = Principal(tenant_for(user), user, ALL_SCOPES, "cli", project=name, admin=True)
         try:
             args = {"name": name, "auto_join": auto_join}
             async with audited(audit, who, "create_project", args):

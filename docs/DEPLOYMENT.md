@@ -43,7 +43,7 @@ Deleting a project erases its files; back up `workspace_root` if they must be re
 The directories below both roots are created as needed: those of a project when it is created,
 those of a user on first use.
 
-Users create projects on the web page. Without it (`ui.enabled = false`), create them on the
+System administrators create projects on the web page. Without it (`ui.enabled = false`), create them on the
 server:
 
 ```sh
@@ -75,7 +75,9 @@ only they may upload and delete the shared HOME. A project's administrators mana
 its `shared` and `shared_skills`, up to `limits.shared_mb` per project. Both use the
 [folder API](API.md#folders) or the web UI.
 
-Any signed-in user can create a project, up to `limits.projects_per_user`.
+Only system administrators can create projects, up to `limits.projects_per_user` each, so list at
+least one. The `project create` command on the server does not need one: whoever can run it may
+name any user as the project's administrator.
 
 Shared skills edited directly on the host are re-checked within 5 seconds.
 

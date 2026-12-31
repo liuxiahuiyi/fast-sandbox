@@ -326,7 +326,6 @@ def test_mcp_edges(server: Server) -> None:
     [
         ("GET", "/api/v1/projects/demo/read?path=/f&offset=x", {}, 400),
         ("GET", "/api/v1/projects/demo/read?path=/missing", {}, 404),
-        ("GET", "/api/v1/projects/demo/download?path=/", {}, 400),
         ("GET", "/api/v1/projects/demo/download?path=/../etc/passwd", {}, 400),
         ("GET", "/api/v1/projects/demo/raw?path=/missing.png", {}, 404),
         ("GET", "/api/v1/projects/demo/stat?path=/usr", {}, 404),

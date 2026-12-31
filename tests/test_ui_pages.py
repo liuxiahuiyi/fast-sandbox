@@ -8,6 +8,7 @@ import json
 import re
 import sqlite3
 import tomllib
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -269,7 +270,11 @@ def test_administrator_uploads_and_deletes_shared_content(start: Start, tmp_path
     enter(ui, "shared")
     expect(box).to_be_checked()
     expect(box).to_be_disabled()
-    expect(ui.page.locator("#upload")).to_be_hidden()  # single files stay read-only
+    expect(ui.page.locator("#upload")).to_be_visible()  # as shared uploads only
+    pick(ui, tmp_path, {"one.txt": b"one"}, "upload-input")
+    expect(ui.row("one.txt")).to_contain_text("只读")
+    assert (server.base / "workspace" / "demo" / "shared" / "one.txt").read_bytes() == b"one"
+    assert "上传 one.txt 到项目 demo 的项目共享内容 /shared" in ui.dialogs[-1]
     pick(ui, tmp_path, {"team/a.md": b"hi"}, "folder-input")
     expect(ui.row("team")).to_be_visible()
     assert (server.base / "workspace" / "demo" / "shared" / "team" / "a.md").read_bytes() == b"hi"
@@ -503,3 +508,24 @@ def test_a_slow_editor_is_not_opened_over_another_file(start: Start) -> None:
     expect(ui.page.locator("#preview-body textarea")).to_have_count(0)
     expect(ui.page.locator("#preview-body")).to_contain_text("FAST")
     expect(ui.page.locator("#preview-save")).to_be_hidden()
+
+
+def test_downloading_a_folder(start: Start) -> None:
+    ui = ready(start()[0])
+    write(ui.root / "box" / "a.txt", "a")
+    ui.page.locator("#refresh").click()
+    with ui.page.expect_download() as download:
+        ui.row("box").get_by_role("button", name="下载").click()
+    assert download.value.suggested_filename == "box.zip"
+    with zipfile.ZipFile(download.value.path()) as archive:
+        assert archive.read("box/a.txt") == b"a"
+    notice(ui, "已下载 box.zip")
+
+
+def test_a_refused_folder_download_is_shown_on_the_page(start: Start) -> None:
+    ui = ready(start(limits={"upload_mb": 1})[0])
+    write(ui.root / "big" / "f", "x" * (1024 * 1024 + 1))
+    ui.page.locator("#refresh").click()
+    ui.row("big").get_by_role("button", name="下载").click()
+    notice(ui, "the folder is larger than", error=True)
+    expect(ui.row("big")).to_be_visible()  # still on the page

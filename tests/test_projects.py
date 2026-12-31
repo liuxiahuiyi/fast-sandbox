@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,7 @@ HOME = "/api/v1/me"
 
 @pytest.fixture
 def server(tmp_path: Path) -> Iterator[Server]:
-    auth: dict[str, object] = {"admins": ["root"]}
+    auth: dict[str, object] = {"admins": ["root", "root2"]}
     limits: dict[str, object] = {"projects_per_user": 2, "upload_mb": 4, "storage_mb": 1,
                                  "home_mb": 1, "shared_mb": 1}  # fmt: skip
     config = make_config(tmp_path, free_port(), auth=auth, limits=limits)
@@ -47,22 +48,22 @@ def server(tmp_path: Path) -> Iterator[Server]:
 
 
 def test_creator_becomes_administrator(server: Server) -> None:
-    alice = User(server, "alice")
-    made = alice.create("alpha")
+    root = User(server, "root")
+    made = root.create("alpha")
     assert made.status_code == 201
     assert made.json() == {"name": "alpha", "role": "admin", "auto_join": True}
     for part in ("tenants", "shared", "shared_skills"):
         assert (project_dir(server.base, "alpha") / part).is_dir()
-    assert alice.projects() == {"alpha": "admin"}
-    assert members(alice, "alpha") == {"alice": "admin"}
-    assert alice.send("POST", "projects", json={"name": "beta"}).json()["auto_join"] is True
+    assert root.projects() == {"alpha": "admin", "demo": None}  # sees every project
+    assert members(root, "alpha") == {"root": "admin"}
+    assert root.send("POST", "projects", json={"name": "beta"}).json()["auto_join"] is True
 
 
 @pytest.mark.parametrize(
     "name", ["", "Alpha", "1a", "_trash", "..", ".", "a/b", "a b", "项目", "a" * 64]
 )
 def test_invalid_project_names(server: Server, name: str) -> None:
-    response = User(server, "alice").create(name)
+    response = User(server, "root").create(name)
     assert response.status_code == 400, response.text
     assert sorted(p.name for p in (server.base / "workspace").iterdir()) == ["demo"]
 
@@ -71,18 +72,45 @@ def test_invalid_project_names(server: Server, name: str) -> None:
     "body", [{}, {"name": 5}, {"name": "ok", "auto_join": "yes"}, {"name": "ok", "auto_join": 1}]
 )
 def test_invalid_project_body(server: Server, body: dict[str, Any]) -> None:
-    assert User(server, "alice").send("POST", "projects", json=body).status_code == 400
+    assert User(server, "root").send("POST", "projects", json=body).status_code == 400
 
 
 def test_names_are_unique_and_the_number_is_limited(server: Server) -> None:
-    alice, bob = User(server, "alice"), User(server, "bob")
-    assert alice.create("a" * 63).status_code == 201  # the longest name
-    assert bob.create("a" * 63).status_code == 409
-    assert alice.create("demo").status_code == 409
-    assert alice.create("second").status_code == 201
-    third = alice.create("third")
+    root, second = User(server, "root"), User(server, "root2")
+    assert root.create("a" * 63).status_code == 201  # the longest name
+    assert second.create("a" * 63).status_code == 409
+    assert root.create("demo").status_code == 409
+    assert root.create("another").status_code == 201
+    third = root.create("third")
     assert third.status_code == 507 and "at most 2" in third.json()["message"]
-    assert bob.create("third").status_code == 201  # the limit is per user
+    assert second.create("third").status_code == 201  # the limit is per user
+
+
+@pytest.mark.parametrize("name", ["alice", "rooty", "roo", "root3"])
+def test_only_system_administrators_create_projects(server: Server, name: str) -> None:
+    user = User(server, name)
+    user.owns("mine")  # administering a project gives no right to make another
+    for body in ({"name": "new"}, {"name": "Bad Name"}, {"name": "demo"}):
+        refused = user.send("POST", "projects", json=body)
+        assert refused.status_code == 403, refused.text
+        assert "system administrators" in refused.json()["message"]
+    assert sorted(p.name for p in (server.base / "workspace").iterdir()) == ["demo", "mine"]
+    assert user.projects() == {"mine": "admin"}
+
+
+def test_nobody_creates_projects_without_configured_administrators(tmp_path: Path) -> None:
+    for server in serve(make_config(tmp_path, free_port()), tmp_path):
+        assert User(server, "root").create("new").status_code == 403
+
+
+@pytest.mark.parametrize(("admins", "status"), [(["dev"], 201), (["root"], 403), ([], 403)])
+def test_without_authentication_only_a_listed_user_creates_projects(
+    tmp_path: Path, admins: list[str], status: int
+) -> None:
+    auth: dict[str, object] = {"disabled": True, "admins": admins}
+    for server in serve(make_config(tmp_path, free_port(), auth=auth), tmp_path):
+        answer = httpx.post(f"{server.url}/api/v1/projects", json={"name": "new"})
+        assert answer.status_code == status, answer.text
 
 
 def test_only_a_browser_session_manages_projects(server: Server) -> None:
@@ -114,7 +142,7 @@ def test_only_a_browser_session_manages_projects(server: Server) -> None:
 
 def test_open_projects_are_joined_on_first_use(server: Server) -> None:
     alice, bob = User(server, "alice"), User(server, "bob")
-    alice.create("open")
+    alice.owns("open")
     assert bob.projects() == {}
     assert bob.names("open")
     assert bob.projects() == {"open": "member"}
@@ -125,7 +153,7 @@ def test_open_projects_are_joined_on_first_use(server: Server) -> None:
 
 def test_closed_and_missing_projects_look_the_same(server: Server) -> None:
     alice, bob = User(server, "alice"), User(server, "bob")
-    alice.create("closed", auto_join=False)
+    alice.owns("closed", auto_join=False)
 
     def requests(project: str) -> list[httpx.Response]:
         return [
@@ -153,7 +181,7 @@ def test_closed_and_missing_projects_look_the_same(server: Server) -> None:
 
 def test_join_button(server: Server) -> None:
     alice, bob = User(server, "alice"), User(server, "bob")
-    alice.create("open")
+    alice.owns("open")
     assert bob.send("POST", "projects/open/join").json() == {
         "name": "open",
         "role": "member",
@@ -167,7 +195,7 @@ def test_join_button(server: Server) -> None:
 
 def test_members_cannot_manage(server: Server) -> None:
     alice, bob = User(server, "alice"), User(server, "bob")
-    alice.create("alpha")
+    alice.owns("alpha")
     bob.names("alpha")
     for response in (
         bob.get("projects/alpha/members"),
@@ -182,7 +210,7 @@ def test_members_cannot_manage(server: Server) -> None:
 
 def test_administrators_manage_members(server: Server) -> None:
     alice, bob = User(server, "alice"), User(server, "bob")
-    alice.create("alpha")
+    alice.owns("alpha")
     assert (
         alice.send("PUT", "projects/alpha/members/bob", json={"role": "admin"}).status_code == 200
     )
@@ -214,7 +242,7 @@ def test_administrators_manage_members(server: Server) -> None:
 )
 def test_invalid_member_changes(server: Server, username: str, body: dict[str, str]) -> None:
     alice = User(server, "alice")
-    alice.create("alpha")
+    alice.owns("alpha")
     assert alice.send("PUT", f"projects/alpha/members/{username}", json=body).status_code == 400
     assert members(alice, "alpha") == {"alice": "admin"}
 
@@ -222,13 +250,13 @@ def test_invalid_member_changes(server: Server, username: str, body: dict[str, s
 @pytest.mark.parametrize("body", [{}, {"auto_join": "no"}, {"auto_join": 0}])
 def test_invalid_project_update(server: Server, body: dict[str, Any]) -> None:
     alice = User(server, "alice")
-    alice.create("alpha")
+    alice.owns("alpha")
     assert alice.send("PATCH", "projects/alpha", json=body).status_code == 400
 
 
 def test_the_last_administrator_stays(server: Server) -> None:
     alice, root = User(server, "alice"), User(server, "root")
-    alice.create("alpha")
+    alice.owns("alpha")
     demote = alice.send("PUT", "projects/alpha/members/alice", json={"role": "member"})
     assert demote.status_code == 409
     assert alice.send("DELETE", "projects/alpha/members/alice").status_code == 409
@@ -243,7 +271,7 @@ def test_the_last_administrator_stays(server: Server) -> None:
 
 def test_system_administrator_reaches_every_project(server: Server) -> None:
     alice, root = User(server, "alice"), User(server, "root")
-    alice.create("closed", auto_join=False)
+    alice.owns("closed", auto_join=False)
     assert root.projects() == {"closed": None, "demo": None}
     assert root.names("closed")
     assert members(root, "closed") == {"alice": "admin"}  # using it does not make root a member
@@ -253,7 +281,7 @@ def test_system_administrator_reaches_every_project(server: Server) -> None:
 
 def test_personal_files_are_private_to_their_owner(server: Server) -> None:
     alice, bob = User(server, "alice"), User(server, "bob")
-    alice.create("alpha")
+    alice.owns("alpha")
     alice.put("alpha", "/mine.txt")
     bob.put("alpha", "/his.txt")
     assert "mine.txt" not in bob.names("alpha") and "his.txt" not in alice.names("alpha")
@@ -264,8 +292,8 @@ def test_personal_files_are_private_to_their_owner(server: Server) -> None:
 
 def test_projects_are_separate_and_home_is_shared(server: Server) -> None:
     alice = User(server, "alice")
-    alice.create("alpha")
-    alice.create("beta")
+    alice.owns("alpha")
+    alice.owns("beta")
     assert alice.put("alpha", "/only-alpha").status_code == 201
     assert alice.put("alpha", f"{alice.home}/.cache").status_code == 201
     assert alice.upload("alpha", "/shared", {"notes/a.md": "a"}, "shared").status_code == 201
@@ -286,8 +314,8 @@ def test_projects_are_separate_and_home_is_shared(server: Server) -> None:
 
 def test_who_may_change_shared_content(server: Server) -> None:
     alice, bob, root = User(server, "alice"), User(server, "bob"), User(server, "root")
-    alice.create("alpha")
-    bob.create("beta")
+    alice.owns("alpha")
+    bob.owns("beta")
     alice.names("beta")  # a member there
     home = alice.home
 
@@ -327,7 +355,7 @@ def test_nothing_personal_may_take_a_shared_name(server: Server) -> None:
 
 def test_each_project_and_home_have_their_own_quota(server: Server) -> None:
     alice = User(server, "alice")
-    alice.create("alpha")
+    alice.owns("alpha")
     most = MB - 1000
     assert alice.put("alpha", "/big", most).status_code == 201
     assert alice.put("demo", "/big", most).status_code == 201
@@ -353,8 +381,8 @@ def test_folder_uploads_count_against_home_and_project(server: Server) -> None:
 
 def test_shared_content_of_a_project_is_limited(server: Server) -> None:
     alice, root = User(server, "alice"), User(server, "root")
-    alice.create("alpha")
-    alice.create("beta")
+    alice.owns("alpha")
+    alice.owns("beta")
     half = "x" * (MB // 2 + 1000)
     assert alice.upload("alpha", "/shared", {"a/f": half}, "shared").status_code == 201
     over = alice.upload("alpha", "/shared", {"b/f": half}, "shared")
@@ -373,7 +401,7 @@ def test_shared_content_of_a_project_is_limited(server: Server) -> None:
 
 def test_deleting_a_project(server: Server) -> None:
     alice, bob = User(server, "alice"), User(server, "bob")
-    alice.create("alpha")
+    alice.owns("alpha")
     alice.put("alpha", "/keep.txt")
     alice.put("alpha", f"{alice.home}/.cache")
     bob.names("alpha")
@@ -391,13 +419,13 @@ def test_deleting_a_project(server: Server) -> None:
     assert list((server.base / "workspace" / "_trash").iterdir()) == []  # the files are gone
     assert (home_dir(server.base) / ".cache").exists()
 
-    assert bob.create("alpha").status_code == 201  # the name is free again, and empty
+    assert User(server, "root").create("alpha").status_code == 201  # the name is free, and empty
     assert alice.names("alpha") and "keep.txt" not in alice.names("alpha")
 
 
 def test_a_deleted_project_is_never_recreated_by_a_late_request(server: Server) -> None:
     alice = User(server, "alice")
-    alice.create("alpha")
+    alice.owns("alpha")
     files = server.application.services.files
     alice.send("DELETE", "projects/alpha")
     with pytest.raises(errors.NotFound):
@@ -412,7 +440,7 @@ def test_a_deleted_project_is_never_recreated_by_a_late_request(server: Server) 
 
 def test_mcp_works_in_the_project_of_the_header(server: Server) -> None:
     alice = User(server, "alice")
-    alice.create("alpha")
+    alice.owns("alpha")
     auth = {"Authorization": f"Bearer {token(server)}"}
     write = ("write_file", {"file_path": "/from-mcp", "content": "1"})
     mcp(server, {**auth, "X-Project": "alpha"}, [write])
@@ -429,7 +457,7 @@ def test_mcp_works_in_the_project_of_the_header(server: Server) -> None:
      ("missing", 404, "NOT_FOUND"), ("closed", 404, "NOT_FOUND"), ("../demo", 404, "NOT_FOUND")],
 )  # fmt: skip
 def test_mcp_needs_a_project(server: Server, project: str | None, status: int, code: str) -> None:
-    User(server, "owner").create("closed", auto_join=False)
+    User(server, "owner").owns("closed", auto_join=False)
     headers = {"Authorization": f"Bearer {token(server)}"}
     if project is not None:
         headers["X-Project"] = project
@@ -486,7 +514,7 @@ def test_platform_tokens_join_but_never_manage(tmp_path: Path) -> None:
 def test_joining_and_creating_races(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
     service = server.application.services.projects
     alice = User(server, "alice")
-    alice.create("alpha")
+    alice.owns("alpha")
     bob = Principal("bob", "bob", frozenset({SCOPE_READ}), "pat")
     find = service._find
     seen = 0
@@ -510,6 +538,6 @@ def test_joining_and_creating_races(server: Server, monkeypatch: pytest.MonkeyPa
 
         monkeypatch.setattr(service._projects, "get", taken)
         with pytest.raises(errors.AlreadyExists):
-            await service.create(bob, "alpha", True)
+            await service.create(replace(bob, admin=True), "alpha", True)
 
     asyncio.run(scenario())

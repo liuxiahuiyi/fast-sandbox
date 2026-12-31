@@ -15,7 +15,7 @@ sandbox itself has not yet been exercised end to end on Linux.
 - Each project has a read-only shared directory and shared
   [Agent Skills](https://agentskills.io); shared HOME entries are seen by everyone.
 - Access tokens for personal agents, short-lived signed JWTs for agent platforms.
-- Web UI and HTTP API to browse, upload files or folders, download and delete; create and join
+- Web UI and HTTP API to browse, upload files or folders, download (folders as zip) and delete; create and join
   projects; project administrators manage members and shared content; users manage access tokens.
 
 ## Quick start

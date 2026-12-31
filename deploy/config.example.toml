@@ -21,7 +21,7 @@ upload_mb = 100
 storage_mb = 1024                         # per user and project
 home_mb = 1024                            # per user HOME
 shared_mb = 1024                          # per project: shared directory and skills
-projects_per_user = 10
+projects_per_user = 10                    # projects each system administrator may create
 max_files = 200000                        # files and folders per user and project, and per HOME
 
 # Development only: no authentication at all. Every request acts as "dev".
@@ -31,7 +31,7 @@ max_files = 200000                        # files and folders per user and proje
 
 # System administrators: manage every project and the shared HOME.
 # [auth]
-# admins = ["alice"]
+# admins = ["alice"]                      # only they can create projects on the web page
 
 # Short-lived JWTs from an agent platform (optional).
 # [auth]

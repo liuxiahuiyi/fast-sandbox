@@ -57,9 +57,27 @@ def add_project(
 ) -> None:
     """Create a project directly, as if a user had made it before the server started."""
     create_tables(config.database.path)
+    insert_project(
+        config.database.path,
+        config.tenancy.workspace_root,
+        name,
+        auto_join=auto_join,
+        members=members,
+    )
+
+
+def insert_project(
+    database: Path,
+    workspace: Path,
+    name: str,
+    *,
+    auto_join: bool = True,
+    members: dict[str, str] | None = None,
+) -> None:
+    """Put a project into a database whose tables exist, also while a server is running."""
     for part in ("tenants", "shared", "shared_skills"):
-        (config.tenancy.workspace_root / name / part).mkdir(parents=True, exist_ok=True)
-    with contextlib.closing(sqlite3.connect(config.database.path)) as db, db:
+        (workspace / name / part).mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(database)) as db, db:
         db.execute(
             "insert or ignore into projects (name, auto_join, created_by, created_at)"
             " values (?, ?, 'owner', 0)",

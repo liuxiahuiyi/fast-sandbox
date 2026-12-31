@@ -14,6 +14,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from tests.conftest import (
     Server,
+    insert_project,
 )
 from tests.support.server import session
 from tests.support.tree import pack
@@ -35,6 +36,17 @@ class User:
 
     def create(self, name: str, auto_join: bool = True) -> httpx.Response:
         return self.send("POST", "projects", json={"name": name, "auto_join": auto_join})
+
+    def owns(self, name: str, auto_join: bool = True) -> None:
+        """Make this user the administrator of a new project, however it came to exist."""
+        base = self.server.base
+        insert_project(
+            base / "db" / "fs.db",
+            base / "workspace",
+            name,
+            auto_join=auto_join,
+            members={self.name: "admin"},
+        )
 
     def upload(self, project: str, path: str, files: dict[str, str], scope: str) -> httpx.Response:
         return self.send(

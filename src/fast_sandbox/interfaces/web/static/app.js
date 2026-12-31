@@ -33,6 +33,7 @@ async function api(path, options = {}) {
     options.body = JSON.stringify(options.json);
   }
   const response = await fetch("/api/v1/" + path, { ...options, headers, credentials: "same-origin" });
+  if (options.blob && response.ok) return response.blob();  // a file, not an answer
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(data.message || response.statusText);
@@ -77,6 +78,15 @@ const run = (task) => task().catch((error) => notify(error.message, true));
 // The API of the current project. Operations that take several requests keep the one they began with.
 const base = () => `projects/${encodeURIComponent(state.project.name)}/`;
 const manages = () => state.me.system_admin || state.project.role === "admin";
+// Only system administrators create projects. The button stays, so the header does not change.
+function allowCreating() {
+  const allowed = state.me.system_admin;
+  $("project-new").disabled = !allowed;
+  $("project-new").title = allowed ? "" : "只有系统管理员可以创建项目";
+  $("no-project-message").textContent = allowed
+    ? "没有任何项目权限，需要先创建或者加入已有项目。"
+    : "没有任何项目权限，需要加入已有项目；创建项目请联系系统管理员。";
+}
 // Whether an operation that began in ``project`` (a value of base()) is still being looked at.
 const stillIn = (project) => Boolean(state.project) && base() === project;
 const projectName = (project) => decodeURIComponent(project.split("/")[1]);
@@ -149,16 +159,17 @@ async function openDirectory(path) {
   if (load !== latest.directory) return;
   state.path = path;
   const writable = canWrite(path) && !current.read_only;
-  $("upload").hidden = $("new-folder").hidden = !writable;
+  $("new-folder").hidden = !writable;
   const shareable = isSharedArea(path);
   $("shared-option").hidden = !shareable;
   $("upload-shared-text").textContent = within(path, state.me.home)
     ? "上传到共享 HOME（所有项目的所有用户可见）"
     : "上传到本项目的共享内容（项目成员可见）";
-  // /shared only accepts shared uploads; elsewhere personal is the default.
-  $("upload-shared").checked = shareable && within(path, "/shared");
-  $("upload-shared").disabled = within(path, "/shared");
-  $("upload-folder").hidden = !(writable || shareable);
+  // Where the caller's own files cannot go only shared uploads are left; elsewhere personal
+  // is the default.
+  $("upload-shared").checked = shareable && !writable;
+  $("upload-shared").disabled = !writable;
+  $("upload").hidden = $("upload-folder").hidden = !(writable || shareable);
 
   const crumbs = $("breadcrumb");
   crumbs.replaceChildren(actionButton("/", () => openDirectory("/")));
@@ -236,6 +247,9 @@ function entryRow(entry) {
     const link = el("a", "ov-button ov-button--link", "下载");
     link.href = "/api/v1/" + base() + "download?path=" + q(entry.path);
     actions.append(link);
+  } else if (entry.type === "dir") {
+    const project = base();
+    actions.append(actionButton("下载", () => downloadFolder(project, entry)));
   }
   const required = ["/skills", "/shared", "/tmp"].includes(entry.path) ||
     within(state.me.home, entry.path);
@@ -363,6 +377,18 @@ async function preview(entry) {
   $("preview").hidden = false;
 }
 
+// Fetched rather than linked to, so that a refusal is shown here instead of replacing the page.
+async function downloadFolder(project, entry) {
+  notify("正在打包 " + entry.name + "…");
+  const archive = await api(project + "download?path=" + q(entry.path), { blob: true });
+  const link = el("a");
+  link.href = URL.createObjectURL(archive);
+  link.download = entry.name + ".zip";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  notify("已下载 " + entry.name + ".zip");
+}
+
 async function remove(entry) {
   const what = entry.type === "dir" ? "文件夹及其全部内容" : "文件";
   const scope = !entry.read_only ? "" : within(entry.path, state.me.home)
@@ -379,9 +405,21 @@ async function remove(entry) {
   await refresh(project);
 }
 
-async function uploadFiles(files) {
+// Where an upload from the open directory goes, and how to say so.
+function uploadTarget() {
   const directory = state.path;
   const project = base();
+  const shared = !$("shared-option").hidden && $("upload-shared").checked;
+  const what = !shared ? "你的目录"
+    : within(directory, state.me.home) ? "共享 HOME" : "项目共享内容";
+  const scope = shared ? "shared" : "personal";
+  return { directory, project, shared, scope, where: `项目 ${projectName(project)} 的${what} ${directory}` };
+}
+
+async function uploadFiles(files) {
+  if (!files.length) return;
+  const { directory, project, shared, scope, where: target } = uploadTarget();
+  if (shared && !confirm(`上传 ${files.map((file) => file.name).join("、")} 到${target}？`)) return;
   const tooLarge = [];
   for (const file of files) {
     if (file.size > state.me.upload_max_bytes) {
@@ -391,7 +429,7 @@ async function uploadFiles(files) {
     const send = (overwrite) => {
       const form = new FormData();
       form.append("file", file);
-      return api(`${project}upload?path=${q(directory)}&overwrite=${overwrite}`,
+      return api(`${project}upload?scope=${scope}&path=${q(directory)}&overwrite=${overwrite}`,
         { method: "POST", body: form });
     };
     try {
@@ -409,21 +447,15 @@ async function uploadFiles(files) {
 
 async function uploadFolder(files) {
   if (!files.length) return;
-  const directory = state.path;
-  const project = base();
-  const shared = !$("shared-option").hidden && $("upload-shared").checked;
+  const { directory, project, scope, where } = uploadTarget();
   const total = files.reduce((sum, file) => sum + file.size, 0);
   if (total > state.me.upload_max_bytes) return notify("文件夹超过上传大小上限", true);
   const name = files[0].webkitRelativePath.split("/")[0];
-  const what = !shared ? "你的目录"
-    : within(directory, state.me.home) ? "共享 HOME" : "项目共享内容";
-  const where = `项目 ${projectName(project)} 的${what} ${directory}`;
   if (!confirm(`上传文件夹 ${name} 到${where}？同名文件夹会被整体替换。`)) return;
   const entries = [];
   for (const file of files) {
     entries.push({ name: file.webkitRelativePath, data: new Uint8Array(await file.arrayBuffer()) });
   }
-  const scope = shared ? "shared" : "personal";
   await api(`${project}tree?scope=${scope}&path=${q(directory)}`, {
     method: "POST", headers: { "Content-Type": "application/zip" }, body: makeZip(entries),
   });
@@ -731,6 +763,7 @@ run(async () => {
     (state.me.system_admin ? " · 系统管理员" : "");
   $("logout").hidden = false;
   $("project-bar").hidden = false;
+  allowCreating();
   $("token-forever-option").hidden = !state.me.token_never_allowed;
   await reloadProjects(localStorage.getItem("fs_project"));
 });

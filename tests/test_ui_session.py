@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Browser, Error, Page, Route, expect
+from playwright.sync_api import Browser, Error, Locator, Page, Route, expect
 
-from tests.conftest import add_project, free_port, make_config, serve
+from tests.conftest import add_project, free_port, make_config, serve, write
 from tests.support.server import gateway
 from tests.support.ui import Ui
 from tests.support.ui_pages import Start, notice, ready, start
@@ -120,7 +120,7 @@ def test_the_header_is_the_same_before_and_after_signing_in(
     browser: Browser, tmp_path: Path
 ) -> None:
     """Behind a gateway: the page before it has named the user, and after the login button."""
-    config = make_config(tmp_path, free_port())
+    config = make_config(tmp_path, free_port(), auth={"admins": ["dora"]})
     add_project(config, "demo", members={"dora": "member"})
     for server in serve(config, tmp_path):
         context = browser.new_context()
@@ -155,3 +155,36 @@ def test_an_expired_session_shows_the_same_header_as_before_signing_in(start: St
     ui.page.locator(".ov-header").get_by_role("button", name="访问令牌").click()
     expect(ui.page.locator("#tokens")).to_be_hidden()
     expect(ui.page.locator("#files")).to_be_hidden()
+
+
+# -- downloading a folder -----------------------------------------------------------------
+
+
+def folder(ui: Ui) -> Locator:
+    write(ui.root / "box" / "a.txt", "a")
+    ui.page.locator("#refresh").click()
+    return ui.row("box").get_by_role("button", name="下载")
+
+
+def test_a_folder_download_renews_the_session(start: Start) -> None:
+    ui = ready(start()[0])
+    button = folder(ui)
+    asked: list[str] = []
+
+    def once(route: Route) -> None:
+        asked.append(route.request.url)
+        refuse(route, 401, "no session") if len(asked) == 1 else route.continue_()
+
+    ui.page.route("**/download?**", once)
+    with ui.page.expect_download() as download:
+        button.click()
+    assert download.value.suggested_filename == "box.zip" and len(asked) == 2
+
+
+def test_a_folder_download_with_an_expired_session_shows_the_login_page(start: Start) -> None:
+    ui = ready(start()[0])
+    button = folder(ui)
+    ui.page.route("**/download?**", lambda route: refuse(route, 401, "no session"))
+    ui.page.route("**/api/v1/me", lambda route: refuse(route, 401, "no session"))
+    button.click()
+    expect(ui.page.locator("#login")).to_be_visible()

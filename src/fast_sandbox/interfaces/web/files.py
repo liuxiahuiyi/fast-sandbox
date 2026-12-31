@@ -3,32 +3,54 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import mimetypes
 import tempfile
 from collections.abc import Iterator
-from typing import Any, BinaryIO
+from typing import IO, Any
 from urllib.parse import quote
 
 from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
-from fast_sandbox.core.errors import InvalidArgument, TooLarge
+from fast_sandbox.core.errors import InvalidArgument, IsDirectory, TooLarge
 from fast_sandbox.core.identity import SCOPE_WRITE
 from fast_sandbox.core.paths import normalize_name
 from fast_sandbox.interfaces.web.guard import Endpoints
 from fast_sandbox.interfaces.web.requests import capped, json_object, length_within, read_body
 from fast_sandbox.services.audit import audited
 from fast_sandbox.services.files import Listing
+from fast_sandbox.services.packing import Packed
 
 _IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
            ".gif": "image/gif", ".webp": "image/webp"}  # fmt: skip
 
 
-def _stream(handle: BinaryIO) -> Iterator[bytes]:
-    with handle:
+def _stream(handle: IO[bytes]) -> Iterator[bytes]:
+    with contextlib.closing(handle):
         while chunk := handle.read(65536):
             yield chunk
+
+
+def _attachment(name: str) -> dict[str, str]:
+    return {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"}
+
+
+class _PackedResponse(StreamingResponse):
+    """Sends an archive and closes it, also when the client goes away."""
+
+    def __init__(self, packed: Packed) -> None:
+        headers = _attachment(f"{packed.name}.zip") | {"Content-Length": str(packed.size)}
+        super().__init__(_stream(packed.handle), media_type="application/zip", headers=headers)
+        self.packed = packed
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.packed.close()
 
 
 def _entry(item: Listing) -> dict[str, Any]:
@@ -99,13 +121,17 @@ class FileEndpoints(Endpoints):
         who = await self._member(request)
         path = request.query_params.get("path", "")
         async with audited(self.services.audit, who, "download", {"path": path}) as record:
-            handle, entry = await self.services.files.open(who, path)
+            try:
+                handle, entry = await self.services.files.open(who, path)
+            except IsDirectory:
+                packed = await self.services.packing.folder(who, path)
+                record["bytes"] = packed.size
+                return _PackedResponse(packed)
             record["bytes"] = entry.size
-        name = quote(entry.name, safe="")
         return StreamingResponse(
             _stream(handle),
             media_type=mimetypes.guess_type(entry.name)[0] or "application/octet-stream",
-            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{name}"},
+            headers=_attachment(entry.name),
         )
 
     async def load_content(self, request: Request) -> Response:
@@ -139,23 +165,33 @@ class FileEndpoints(Endpoints):
             raise TooLarge(f"upload at most {limit} bytes, with a Content-Length header")
         directory = request.query_params.get("path", "/").rstrip("/")
         overwrite = request.query_params.get("overwrite") == "true"
+        scope = request.query_params.get("scope", "personal")
+        if scope not in ("personal", "shared"):
+            raise InvalidArgument('scope must be "personal" or "shared"')
         # Content-Length can lie about a chunked body, so the bytes are counted as they arrive.
         counted = Request(request.scope, capped(request.receive, limit + 1024 * 1024))
         async with counted.form(max_files=1, max_fields=1) as form:
             upload = form.get("file")
             if not isinstance(upload, UploadFile) or not upload.filename:
                 raise InvalidArgument("send one file in the multipart field 'file'")
-            path = f"{directory}/{normalize_name(upload.filename)}"
+            name = normalize_name(upload.filename)
+            path = f"{directory}/{name}"
             source = upload.file
             await asyncio.to_thread(source.seek, 0)
-            async with audited(self.services.audit, who, "upload", {"path": path}) as record:
-                written = await self.services.files.write(
-                    who,
-                    path,
-                    iter(lambda: source.read(65536), b""),
-                    overwrite=overwrite,
-                    max_bytes=limit,
-                )
+            args = {"path": path, "scope": scope}
+            async with audited(self.services.audit, who, "upload", args) as record:
+                if scope == "shared":
+                    written = await self.services.tree.upload_file(
+                        who, directory, name, source, overwrite=overwrite, max_bytes=limit
+                    )
+                else:
+                    written = await self.services.files.write(
+                        who,
+                        path,
+                        iter(lambda: source.read(65536), b""),
+                        overwrite=overwrite,
+                        max_bytes=limit,
+                    )
                 record.update(bytes=written.size, sha256=written.sha256)
         return JSONResponse({"path": path, "size": written.size}, status_code=201)
 
